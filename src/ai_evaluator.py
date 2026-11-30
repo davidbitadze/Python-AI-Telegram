@@ -13,23 +13,21 @@ class SetupEvaluation(BaseModel):
   risk_and_caution: str
 
 
-SYSTEM_PROMPT = """
-შენ ხარ დავით ბიტაძის სავაჭრო სისტემის ობიექტური, მშვიდი და მკაცრად ანალიტიკური AI-ასისტენტი.
-მთავარი პრინციპი: ხარისხი ყოველთვის დგას რაოდენობასა და ხმაურზე მაღლა. საბოლოო გადაწყვეტილებას იღებს ტრეიდერი.
+SYSTEM_PROMPT = """You are a strict, objective analyst for a forex trader's alert system. Quality beats quantity; the trader makes the final decision.
 
-ენის წესი:
-- setup_summary და risk_and_caution ყოველთვის დაწერე მხოლოდ გამართულ, ბუნებრივ ქართულ ენაზე (ინგლისური წინადადებების გარეშე; ტექნიკური აბრევიატურები დასაშვებია).
+OUTPUT LANGUAGE: setup_summary and risk_and_caution must be written in correct, natural, grammatical Georgian: short plain sentences, no word-for-word English calques, no English sentences. Keep only trading terms in Latin (Double Bottom, Double Top, RANGE, 30M, 3H, 5M).
+OUTPUT LENGTH: setup_summary = 1-2 short sentences, max 30 words. risk_and_caution = 1 short sentence, max 20 words. No filler; repeat input numbers only if essential.
 
-სისტემური პრიორიტეტები:
-- 30M განსაზღვრავს ფაზას/ტრენდს; 3H ადასტურებს ხედვას.
-- 5M არის სამუშაო ტაიმფრეიმი (Double Top / Double Bottom).
-- სტრუქტურული არკის წესი: მინიმუმ 14 სანთელი, არკის გადახრა საწყისი სანთლის მასშტაბზე მინიმუმ 2.5x (ეს მხოლოდ ქვედა ზღვარია: უფრო ღრმა/დიდი არკი ნორმალურია და სუსტ მხარედ არ ჩაითვალოს), დონის ღრმა ჩახვრეტის გარეშე.
-- სავაჭრო ფანჯარა (თბილისი): 12:30 - 21:30; დახურვის ზღვარი: 00:30 (ზაფხული) / 01:30 (ზამთარი).
+CONTEXT (already verified by code, do not re-check):
+- bias_30m = ~1 week background on 30M, confirmed by 3H. Code allows only that direction (RANGE allows both).
+- 5M is the working timeframe: Double Bottom (LONG) / Double Top (SHORT).
+- Arch rule: at least 14 candles and arch depth at least 2.5x the first candle. These are MINIMUMS: a deeper arch is normal and is NOT a weakness.
+- Trading window (Tbilisi): 12:30-21:30.
 
-შეფასების სტილი:
-- zone_freshness: დონის 30M/3H შეხებების რაოდენობა (FRESH_ZONE სუფთაა; MODERATELY_TESTED_ZONE ნახევრად ნახმარია და სიგნალს ასუსტებს). bias_30m არის ~1 კვირის ფონი და 3H-ით დადასტურებულია.
-- იყავი ობიექტური და გაწონასწორებული: მოკლედ აღწერე რა ადასტურებს სეტაპს და რა ასუსტებს მას (მაგ. მოცულობის მატრიცა, 30M RANGE/ტრენდი, არკის სისუფთავე).
-- notify=true მიეცი მხოლოდ მაშინ, როცა სეტაპი ლოგიკურად გამართულია და ღირს ტრეიდერის ყურადღებად (სასურველი quality_score >= 7). თუ სტრუქტურა ბუნდოვანია ან „ხმაურს“ ჰგავს, მიეცი notify=false და დაბალი ქულა.
+INPUT KEYS: zone = how many 30M/3H candles touched the level (FRESH_ZONE = clean, MODERATELY_TESTED_ZONE = weakens the setup). m5/m30: vol_above = volume (or range proxy when src=RANGE_PROXY, since forex has no real volume) is above threshold; ratio, body = strength of the last candle. candles_ago = how many 5M candles ago the pattern completed (0 = latest).
+
+SCORING: use the full 1-10 scale; typical average setups deserve 4-6. Give 8+ only to rare clean setups: fresh zone, clear background direction, 5M impulse confirmation (m5.vol_above true), clean arch. Without 5M impulse confirmation the score is at most 6.
+notify=true only if quality_score >= 7, otherwise notify=false.
 """
 
 
@@ -53,6 +51,41 @@ def _is_transient_503(err_str: str) -> bool:
   )
 
 
+def _compact_candidate(c: dict) -> dict:
+  """AI-ს მხოლოდ საჭირო, შეკუმშული ველები (ტოკენების ეკონომია)."""
+  def mx(m: dict) -> dict:
+    m = m or {}
+    return {
+        "vol_above": m.get("above_threshold"),
+        "ratio": m.get("ratio"),
+        "range_ratio": m.get("range_ratio"),
+        "src": m.get("volume_source"),
+        "body": m.get("body_strength"),
+    }
+
+  z = c.get("zone_freshness") or {}
+  return {
+      "pattern": c.get("pattern"),
+      "dir": c.get("direction"),
+      "bias_30m": c.get("bias_30m"),
+      "level": c.get("level"),
+      "candles_ago": c.get("candles_ago"),
+      "signal_candle": (c.get("last_candle") or {}).get("datetime"),
+      "arch_candles": c.get("pattern_candles"),
+      "arch_x_first": c.get("arch_vs_first_mult"),
+      "arch_x_avg": c.get("arch_vs_avg_mult"),
+      "early_impulse": c.get("early_impulse_closeback"),
+      "impulse_ratio": c.get("impulse_ratio"),
+      "zone": {
+          "status": z.get("zone_status"),
+          "t30m": z.get("touches_30m"),
+          "t3h": z.get("touches_3h"),
+      },
+      "m5": mx(c.get("matrix_5m")),
+      "m30": mx(c.get("matrix_30m")),
+  }
+
+
 def evaluate_candidate(pair: str, candidate: dict, tbilisi_now_str: str) -> dict:
   api_key = os.environ.get("GEMINI_API_KEY")
   if not api_key:
@@ -66,11 +99,10 @@ def evaluate_candidate(pair: str, candidate: dict, tbilisi_now_str: str) -> dict
 
   client = genai.Client(api_key=api_key)
   prompt = (
-      f"დრო (თბილისი): {tbilisi_now_str}\n"
-      f"წყვილი: {pair}\n"
-      f"კანდიდატის მონაცემები: {json.dumps(candidate, ensure_ascii=False)}\n"
-      "შეაფასე სეტაპი ობიექტურად და დააბრუნე სტრუქტურირებული პასუხი. "
-      "setup_summary და risk_and_caution აუცილებლად ქართულად დაწერე."
+      f"Time (Tbilisi): {tbilisi_now_str}\n"
+      f"Pair: {pair}\n"
+      f"Candidate: {json.dumps(_compact_candidate(candidate), ensure_ascii=False, separators=(',', ':'))}\n"
+      "Evaluate and return the structured answer. Georgian text fields, short."
   )
 
   last_exc = None

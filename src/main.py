@@ -351,8 +351,18 @@ def main() -> None:
       continue
 
     cooldown_key = build_cooldown_key(pair, candidate["direction"])
-    if is_in_cooldown(state, cooldown_key, now_tbilisi, COOLDOWN_MINUTES):
-      print(f"[{pair}] Result: SKIPPED_COOLDOWN ({COOLDOWN_MINUTES} წთ, key={cooldown_key})")
+    # ცვლილება მიმართულებაზე (LONG<->SHORT) ასევე გაჩერებულია cooldown-ის განმავლობაში
+    opposite = "SHORT" if candidate["direction"] == "LONG" else "LONG"
+    blocking_key = next(
+        (
+            k
+            for k in (cooldown_key, build_cooldown_key(pair, opposite))
+            if is_in_cooldown(state, k, now_tbilisi, COOLDOWN_MINUTES)
+        ),
+        None,
+    )
+    if blocking_key:
+      print(f"[{pair}] Result: SKIPPED_COOLDOWN ({COOLDOWN_MINUTES} წთ, key={blocking_key})")
       continue
 
     if is_duplicate_alert(state, alert_key, daily_key):
