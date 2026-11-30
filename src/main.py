@@ -33,6 +33,9 @@ from technical_filter import (
 REQUEST_DELAY_SEC = 8.0
 ALLOWED_PATTERNS = {"DOUBLE_TOP", "DOUBLE_BOTTOM"}
 MAX_AI_EVALS_PER_RUN = int(os.environ.get("MAX_AI_EVALS_PER_RUN") or 4)
+# ტესტის პერიოდში ფილტრგავლილი, მაგრამ AI-ს მიერ სუსტად შეფასებული კანდიდატიც იგზავნება
+# (ნიშნით). როცა აღარ გვჭირდება, შეცვალე False-ზე.
+SEND_AI_REJECTED = True
 COOLDOWN_MINUTES = 120  # იგივე წყვილი+მიმართულება არაუმეტეს 2 საათში ერთხელ
 HEALTH_ERROR_THRESHOLD = 5  # ამდენ წყვილზე მონაცემის შეცდომისას -> health alert
 
@@ -441,7 +444,11 @@ def main() -> None:
         f"[{pair}] AI_EVAL: notify={notify_flag}, score={score}/10, summary={summary}"
     )
 
-    if notify_flag:
+    if notify_flag or SEND_AI_REJECTED:
+      verdict = (
+          f"Score: <b>{score}/10</b> ✅\n" if notify_flag
+          else f"Score: <b>{score}/10</b> ⚠️ AI-ს აზრით სუსტია\n"
+      )
       msg = (
           f"<b>{pair}</b> | {candidate['pattern']} ({candidate['direction']})\n"
           f"30M Bias: <b>{bias_30m}</b> | Level: <b>{candidate['level']}</b>\n"
@@ -449,7 +456,7 @@ def main() -> None:
           f"სიგნალის სანთელი: {last_dt} "
           f"({signal_age_minutes(candidate, datetime.now(TBILISI_TZ))} წთ-ის წინ დაიხურა)\n"
           f"TV Circle / 1M Delta: <i>გადასამოწმებელია TradingView-ზე</i>\n"
-          f"Score: <b>{score}/10</b>\n"
+          f"{verdict}"
           f"დრო: {datetime.now(TBILISI_TZ).strftime('%H:%M')} (თბილისი)\n"
           f"ანალიზი: {html.escape(summary)}\n"
           f"⚠️ რისკი/შენიშვნა: {html.escape(evaluation.get('risk_and_caution', ''))}"
@@ -460,12 +467,17 @@ def main() -> None:
         print(f"[{pair}] ERROR sending Telegram: {exc}")
         continue
 
+      # სუსტად შეფასებული სიგნალი cooldown-ს არ ამოქმედებს, რომ შემდეგი კარგი სიგნალი არ დაიბლოკოს
       mark_alert_sent(
-          state, alert_key, daily_key, now_tbilisi.isoformat(), item["cooldown_key"]
+          state,
+          alert_key,
+          daily_key,
+          now_tbilisi.isoformat(),
+          item["cooldown_key"] if notify_flag else None,
       )
       state_changed = True
       notified_count += 1
-      print(f"[{pair}] Result: SENT_TELEGRAM")
+      print(f"[{pair}] Result: SENT_TELEGRAM" + ("" if notify_flag else " (AI-weak)"))
     else:
       print(f"[{pair}] Result: NOT_NOTIFIED_BY_AI")
 

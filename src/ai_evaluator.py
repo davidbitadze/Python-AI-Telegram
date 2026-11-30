@@ -24,10 +24,11 @@ CONTEXT (already verified by code, do not re-check):
 - Arch rule: at least 14 candles and arch depth at least 2.5x the first candle. These are MINIMUMS: a deeper arch is normal and is NOT a weakness.
 - Trading window (Tbilisi): 12:30-21:30.
 
-INPUT KEYS: zone = how many 30M/3H candles touched the level (FRESH_ZONE = clean, MODERATELY_TESTED_ZONE = weakens the setup). m5/m30: vol_above = volume (or range proxy when src=RANGE_PROXY, since forex has no real volume) is above threshold; ratio, body = strength of the last candle. candles_ago = how many 5M candles ago the pattern completed (0 = latest).
+INPUT KEYS: zone = how many 30M/3H candles touched the level (FRESH_ZONE = clean, MODERATELY_TESTED_ZONE = weakens the setup). candles_ago = how many 5M candles ago the pattern completed (0 = latest). impulse_ratio = body/range of the signal candle.
+VOLUME: m5/m30 hold volume-based data (src=VOL_SMA means real volume, vol_above = above threshold; src=RANGE_PROXY means no real volume, a candle-range proxy; src=NO_DATA or null means unavailable). With real volume (VOL_SMA) use it normally: confirmation strengthens the setup, its absence weakens it. With RANGE_PROXY / NO_DATA / missing data the information is incomplete: do NOT lower the score and do NOT reject the setup because of it; judge it on the rest, treat the proxy only as a soft hint, and add a short warning in risk_and_caution that volume is unverified (the trader checks TradingView). The final verdict is always the trader's.
 
-SCORING: use the full 1-10 scale; typical average setups deserve 4-6. Give 8+ only to rare clean setups: fresh zone, clear background direction, 5M impulse confirmation (m5.vol_above true), clean arch. Without 5M impulse confirmation the score is at most 6.
-notify=true only if quality_score >= 7, otherwise notify=false.
+SCORING: use the full 1-10 scale; typical average setups deserve 4-6. Give 8+ only to rare clean setups: fresh zone, clear background direction, clean arch, strong signal candle (plus volume confirmation when real volume is available).
+notify=true only if quality_score >= 7, otherwise notify=false (the trader still sees the message and your short reason).
 """
 
 
