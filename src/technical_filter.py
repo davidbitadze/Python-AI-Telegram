@@ -1,10 +1,5 @@
-import os
 from datetime import datetime, timedelta
 from statistics import mean
-
-# არკის მინიმალური სიღრმე საშუალო 5M დიაპაზონის ჯერადებში (ხმაურის ფილტრი).
-# შეიძლება შეიცვალოს GitHub-ში ცვლადით ARCH_MIN_AVG_MULT, კოდის შეცვლის გარეშე.
-ARCH_MIN_AVG_MULT = float(os.environ.get("ARCH_MIN_AVG_MULT") or 4.0)
 
 
 def _parse_dt(dt_str: str | None) -> datetime | None:
@@ -38,6 +33,64 @@ def _avg_range(candles: list[dict], lookback: int = 20) -> float:
   subset = candles[-lookback:]
   ranges = [max(0.0, c["high"] - c["low"]) for c in subset]
   return mean(ranges) if ranges else 0.0
+
+
+def evaluate_zone_freshness(
+    level: float,
+    candles_30m: list[dict],
+    candles_3h: list[dict] | None = None,
+    max_30m_touches: int = 8,
+    max_3h_touches: int = 4,
+) -> dict:
+  """
+    ამოწმებს, რამდენად "ნახმარია" ან "სუფთაა" დონე/ზონა 30M და 3H სანთლების მიხედვით.
+    თუ ზონასთან ძალიან ბევრი 30M/3H სანთელი იყო, სტრუქტურა სუსტდება/საეჭვო ხდება.
+    """
+  if not candles_30m:
+    return {
+        "zone_status": "UNKNOWN",
+        "fresh_enough": True,
+        "touches_30m": 0,
+        "touches_3h": 0,
+    }
+
+  avg_30m_rng = _avg_range(candles_30m, lookback=30)
+  tol_30m = max(avg_30m_rng * 0.45, level * 0.0004)
+
+  touches_30m = sum(
+      1
+      for c in candles_30m[-120:]
+      if (c["low"] - tol_30m) <= level <= (c["high"] + tol_30m)
+  )
+
+  touches_3h = 0
+  if candles_3h:
+    avg_3h_rng = _avg_range(candles_3h, lookback=16)
+    tol_3h = max(avg_3h_rng * 0.45, level * 0.0008)
+    touches_3h = sum(
+        1
+        for c in candles_3h[-40:]
+        if (c["low"] - tol_3h) <= level <= (c["high"] + tol_3h)
+    )
+
+  fresh_enough = (touches_30m <= max_30m_touches) and (
+      touches_3h <= max_3h_touches
+  )
+  if not fresh_enough:
+    zone_status = "OVER_TESTED_ZONE"
+  elif touches_30m >= max(4, max_30m_touches - 2) or touches_3h >= max(
+      2, max_3h_touches - 1
+  ):
+    zone_status = "MODERATELY_TESTED_ZONE"
+  else:
+    zone_status = "FRESH_ZONE"
+
+  return {
+      "zone_status": zone_status,
+      "fresh_enough": fresh_enough,
+      "touches_30m": touches_30m,
+      "touches_3h": touches_3h,
+  }
 
 
 def _has_early_impulse_and_closeback(
@@ -102,7 +155,9 @@ def evaluate_volume_matrix(
   rng = max(last["high"] - last["low"], 1e-9)
   body = last["close"] - last["open"]
   body_strength = round(abs(body) / rng, 2)
-  avg_rng = _avg_range(candles[:-1] if len(candles) > 1 else candles, lookback=20)
+  avg_rng = _avg_range(
+      candles[:-1] if len(candles) > 1 else candles, lookback=20
+  )
   range_ratio = round(rng / avg_rng, 2) if avg_rng > 0 else 0.0
 
   sma_vol = mean(vols) if vols else 0.0
@@ -120,7 +175,6 @@ def evaluate_volume_matrix(
     else:
       proxy_hint = "MIXED_WICK_OR_WEAK_BODY_VERIFY_TV_CIRCLE"
   else:
-    # Fallback როცა Twelve Data volume-ს არ აბრუნებს: ფასის დიაპაზონის + სხეულის იმპულსი
     above_threshold = range_ratio >= 1.35 and body_strength >= 0.50
     ratio = 0.0
     volume_source = "RANGE_PROXY"
@@ -148,42 +202,50 @@ def evaluate_volume_matrix(
   }
 
 
-def infer_30m_bias(candles_30m: list[dict], lookback: int = 24) -> str:
-  """30M ტაიმფრეიმის პრიორიტეტული მიმართულება (BULLISH / BEARISH / RANGE)."""
-  if len(candles_30m) < lookback:
+def infer_30m_bias(candles_30m: list[dict], lookback: int = 240) -> str:
+  """
+    30M ტაიმფრეიმის ფონური მიმართულება (~1 კვირის / ~240 სანთლის ფანჯარაში):
+    აბრუნებს BULLISH / BEARISH / RANGE.
+    """
+  if not candles_30m:
     return "RANGE"
-  recent = candles_30m[-lookback:]
-  first_half = recent[: lookback // 2]
-  second_half = recent[lookback // 2 :]
+  eff_lookback = min(len(candles_30m), lookback)
+  if eff_lookback < 12:
+    return "RANGE"
+  recent = candles_30m[-eff_lookback:]
+  mid = eff_lookback // 2
+  first_half = recent[:mid]
+  second_half = recent[mid:]
 
   high_1 = max(c["high"] for c in first_half)
   low_1 = min(c["low"] for c in first_half)
   high_2 = max(c["high"] for c in second_half)
   low_2 = min(c["low"] for c in second_half)
   last_close = recent[-1]["close"]
+  avg_first_close = mean(c["close"] for c in first_half)
 
   if (
       high_2 > high_1
       and low_2 >= low_1
-      and last_close > mean(c["close"] for c in first_half)
+      and last_close > avg_first_close
   ):
     return "BULLISH"
   if (
       low_2 < low_1
       and high_2 <= high_1
-      and last_close < mean(c["close"] for c in first_half)
+      and last_close < avg_first_close
   ):
     return "BEARISH"
   return "RANGE"
 
 
 def confirm_3h_alignment(candles_3h: list[dict], bias_30m: str) -> bool:
-  """3H ადასტურებს 30M-ის ხედვას."""
+  """3H ადასტურებს 30M-ის ფონურ ხედვას."""
   if bias_30m == "RANGE":
     return True
   if len(candles_3h) < 4:
     return True
-  recent_3h = candles_3h[-4:]
+  recent_3h = candles_3h[-8:] if len(candles_3h) >= 8 else candles_3h[-4:]
   net_move = recent_3h[-1]["close"] - recent_3h[0]["open"]
   if bias_30m == "BULLISH":
     return net_move >= 0
@@ -192,107 +254,21 @@ def confirm_3h_alignment(candles_3h: list[dict], bias_30m: str) -> bool:
   return True
 
 
-def _find_double_pattern(
-    window: list[dict],
-    avg_rng: float,
-    direction: str,
-    last: dict,
-    min_pattern_candles: int,
-    arch_mult_vs_first: float,
-    arch_min_avg_mult: float,
-    max_pierce_mult: float,
-    retest_recent: int,
-    pre_bars: int,
-) -> tuple | None:
-  """
-    ზოგადი Double Bottom (LONG) / Double Top (SHORT) ძებნა.
-    SHORT-ზე ფასები სარკისებურად გადაიქცევა, ამიტომ ლოგიკა ერთია.
-    დამატებითი ფილტრები (ხმაურის წინააღმდეგ):
-    - საწყისი სანთელი რეალური ექსტრემუმია წინა `pre_bars` სანთელთან შედარებით;
-    - არკის სიღრმე >= arch_mult_vs_first x საწყისი სანთელი და
-      >= arch_min_avg_mult x საშუალო დიაპაზონი (პაწაწინა სანთლით "შეღწევა" აღარ გამოვა);
-    - მეორე შეხება (retest) ბოლო `retest_recent` სანთელშია, ანუ სიგნალის სანთელს უკავშირდება.
-    """
-  n = len(window)
-  if direction == "LONG":
-    ext = [c["low"] for c in window]
-    opp = [c["high"] for c in window]
-    last_ext = last["low"]
-    sign = 1.0
-  else:
-    ext = [-c["high"] for c in window]
-    opp = [-c["low"] for c in window]
-    last_ext = -last["high"]
-    sign = -1.0
-
-  best = None
-  first_retest_floor = max(0, n - retest_recent)
-  for start_idx in range(pre_bars, n - min_pattern_candles + 1):
-    first_c = window[start_idx]
-    first_rng = max(first_c["high"] - first_c["low"], 1e-9)
-    base_level = ext[start_idx]
-    max_pierce = max(first_rng * max_pierce_mult, avg_rng * max_pierce_mult)
-
-    # საწყისი სანთელი წინა სანთლებზე დაბალი (ან ტოლი) უნდა იყოს
-    if base_level > min(ext[start_idx - pre_bars : start_idx]):
-      continue
-    if last_ext < base_level - max_pierce:
-      continue
-
-    min_span = max(first_rng * arch_mult_vs_first, avg_rng * arch_min_avg_mult)
-    for retest_idx in range(
-        max(start_idx + min_pattern_candles - 1, first_retest_floor), n
-    ):
-      arch_slice_opp = opp[start_idx + 1 : retest_idx]
-      if not arch_slice_opp:
-        continue
-      arch_span = max(arch_slice_opp) - base_level
-      if arch_span < min_span:
-        continue
-      if any(
-          ext[i] < base_level - max_pierce
-          for i in range(start_idx + 1, retest_idx + 1)
-      ):
-        continue
-      retest_dist = abs(ext[retest_idx] - base_level)
-      if retest_dist > max(first_rng * 0.5, avg_rng * 0.5):
-        continue
-
-      arch_slice = window[start_idx + 1 : retest_idx]
-      early = _has_early_impulse_and_closeback(arch_slice, avg_rng, direction)
-      score = (arch_span / first_rng) + (0.25 if early else 0.0)
-      if best is None or score > best[0]:
-        best = (
-            score,
-            sign * base_level,
-            sign * ext[retest_idx],
-            retest_idx - start_idx + 1,
-            round(arch_span / first_rng, 2),
-            first_c["datetime"],
-            early,
-            round(arch_span / avg_rng, 2),
-        )
-  return best
-
-
 def _detect_at(
     candles_5m: list[dict],
     candles_30m: list[dict],
     bias_30m: str,
     aligned_3h: bool,
+    candles_3h: list[dict] | None = None,
     min_pattern_candles: int = 14,
     arch_mult_vs_first: float = 2.5,
-    arch_min_avg_mult: float = ARCH_MIN_AVG_MULT,
     max_pierce_mult: float = 0.35,
-    retest_recent: int = 2,
-    pre_bars: int = 4,
     max_age_hours: float = 36.0,
 ) -> dict | None:
   """
-    5M ეტაპი (მხოლოდ 30M + 3H კონტექსტის შემდეგ):
+    5M ეტაპი (მხოლოდ 30M ფონის + 3H დადასტურების შემდეგ):
     1) ფანჯარა იზღუდება ბოლო `max_age_hours` (36 საათით).
-    2) საწყისი მიბჯენა -> არკა (>= 2.5x საწყისი სანთელი და >= ARCH_MIN_AVG_MULT x საშ. დიაპაზონი, ნაგულისხმევი 4)
-       -> მეორე მიბჯენა დონეზე (ბოლო 2 სანთელში).
+    2) საწყისი მიბჯენა -> არკის ფორმირება (>= 2.5x საწყისი სანთლის დიაპაზონთან) -> მეორე მიბჯენა დონეზე.
     3) მთლიანი სტრუქტურა: მინიმუმ 14 სანთელი, ღრმა ჩახვრეტის გარეშე.
     """
   recent_5m = _filter_last_hours(candles_5m, hours=max_age_hours)
@@ -307,51 +283,165 @@ def _detect_at(
   last_body = abs(last["close"] - last["open"])
   last_range = max(last["high"] - last["low"], 1e-9)
 
-  window = recent_5m[-min(len(recent_5m), 96) :]
-  found: dict | None = None
-  params = dict(
-      min_pattern_candles=min_pattern_candles,
-      arch_mult_vs_first=arch_mult_vs_first,
-      arch_min_avg_mult=arch_min_avg_mult,
-      max_pierce_mult=max_pierce_mult,
-      retest_recent=retest_recent,
-      pre_bars=pre_bars,
-  )
+  matrix_5m = evaluate_volume_matrix(candles_5m, lookback=200, multiplier=1.60)
+  matrix_30m = evaluate_volume_matrix(candles_30m, lookback=150, multiplier=1.50)
 
-  for direction, pattern, bullish in (
-      ("LONG", "DOUBLE_BOTTOM", True),
-      ("SHORT", "DOUBLE_TOP", False),
+  found: dict | None = None
+  window = recent_5m[-min(len(recent_5m), 96) :]
+  n = len(window)
+
+  # 1. Double Bottom (LONG) — მხოლოდ თუ 30M ფონი BULLISH-ია ან RANGE
+  if (
+      bias_30m in ("BULLISH", "RANGE")
+      and last["close"] > last["open"]
+      and last_range >= avg_rng * 0.8
   ):
-    candle_ok = (
-        (last["close"] > last["open"]) if bullish else (last["close"] < last["open"])
-    ) and last_range >= avg_rng * 0.8
-    if not candle_ok:
-      continue
-    best = _find_double_pattern(window, avg_rng, direction, last, **params)
-    if best is None:
-      continue
-    _, base_lvl, retest_lvl, total_len, arch_mult_actual, start_dt, early, arch_vs_avg = best
-    found = {
-        "pattern": pattern,
-        "direction": direction,
-        "bias_30m": bias_30m,
-        "level": round(mean([base_lvl, retest_lvl]), 5),
-        "arch_start_dt": start_dt,
-        "pattern_candles": total_len,
-        "arch_vs_first_mult": arch_mult_actual,
-        "arch_vs_avg_mult": arch_vs_avg,
-        "early_impulse_closeback": early,
-        "max_age_hours": max_age_hours,
-        "last_candle": last,
-        "impulse_ratio": round(last_body / last_range, 2),
-    }
-    break
+    best_bottom = None
+    for start_idx in range(0, n - min_pattern_candles + 1):
+      first_c = window[start_idx]
+      first_rng = max(first_c["high"] - first_c["low"], 1e-9)
+      base_level = first_c["low"]
+      max_pierce = max(first_rng * max_pierce_mult, avg_rng * max_pierce_mult)
+
+      if last["low"] < (base_level - max_pierce):
+        continue
+
+      min_retest_idx = start_idx + min_pattern_candles - 1
+      for retest_idx in range(min_retest_idx, n):
+        arch_slice = window[start_idx + 1 : retest_idx]
+        if not arch_slice:
+          continue
+        arch_peak = max(c["high"] for c in arch_slice)
+        arch_span = arch_peak - base_level
+        if arch_span < first_rng * arch_mult_vs_first:
+          continue
+
+        retest_c = window[retest_idx]
+        if any(
+            c["low"] < (base_level - max_pierce)
+            for c in window[start_idx + 1 : retest_idx + 1]
+        ):
+          continue
+
+        retest_dist = abs(retest_c["low"] - base_level)
+        if retest_dist <= max(first_rng * 0.5, avg_rng * 0.5):
+          total_len = retest_idx - start_idx + 1
+          early_imp_close = _has_early_impulse_and_closeback(
+              arch_slice, avg_rng, "LONG"
+          )
+          score = (arch_span / first_rng) + (0.25 if early_imp_close else 0.0)
+          if best_bottom is None or score > best_bottom[0]:
+            best_bottom = (
+                score,
+                base_level,
+                retest_c["low"],
+                total_len,
+                round(arch_span / first_rng, 2),
+                first_c["datetime"],
+                early_imp_close,
+            )
+
+    if best_bottom is not None:
+      _, base_lvl, retest_lvl, total_len, arch_mult_actual, start_dt, early_imp_close = (
+          best_bottom
+      )
+      lvl_val = round(mean([base_lvl, retest_lvl]), 5)
+      found = {
+          "pattern": "DOUBLE_BOTTOM",
+          "direction": "LONG",
+          "bias_30m": bias_30m,
+          "level": lvl_val,
+          "arch_start_dt": start_dt,
+          "pattern_candles": total_len,
+          "arch_vs_first_mult": arch_mult_actual,
+          "early_impulse_closeback": early_imp_close,
+          "zone_freshness": evaluate_zone_freshness(
+              lvl_val, candles_30m, candles_3h
+          ),
+          "max_age_hours": max_age_hours,
+          "last_candle": last,
+          "impulse_ratio": round(last_body / last_range, 2),
+      }
+
+  # 2. Double Top (SHORT) — მხოლოდ თუ 30M ფონი BEARISH-ია ან RANGE
+  if (
+      not found
+      and bias_30m in ("BEARISH", "RANGE")
+      and last["close"] < last["open"]
+      and last_range >= avg_rng * 0.8
+  ):
+    best_top = None
+    for start_idx in range(0, n - min_pattern_candles + 1):
+      first_c = window[start_idx]
+      first_rng = max(first_c["high"] - first_c["low"], 1e-9)
+      base_level = first_c["high"]
+      max_pierce = max(first_rng * max_pierce_mult, avg_rng * max_pierce_mult)
+
+      if last["high"] > (base_level + max_pierce):
+        continue
+
+      min_retest_idx = start_idx + min_pattern_candles - 1
+      for retest_idx in range(min_retest_idx, n):
+        arch_slice = window[start_idx + 1 : retest_idx]
+        if not arch_slice:
+          continue
+        arch_trough = min(c["low"] for c in arch_slice)
+        arch_span = base_level - arch_trough
+        if arch_span < first_rng * arch_mult_vs_first:
+          continue
+
+        retest_c = window[retest_idx]
+        if any(
+            c["high"] > (base_level + max_pierce)
+            for c in window[start_idx + 1 : retest_idx + 1]
+        ):
+          continue
+
+        retest_dist = abs(retest_c["high"] - base_level)
+        if retest_dist <= max(first_rng * 0.5, avg_rng * 0.5):
+          total_len = retest_idx - start_idx + 1
+          early_imp_close = _has_early_impulse_and_closeback(
+              arch_slice, avg_rng, "SHORT"
+          )
+          score = (arch_span / first_rng) + (0.25 if early_imp_close else 0.0)
+          if best_top is None or score > best_top[0]:
+            best_top = (
+                score,
+                base_level,
+                retest_c["high"],
+                total_len,
+                round(arch_span / first_rng, 2),
+                first_c["datetime"],
+                early_imp_close,
+            )
+
+    if best_top is not None:
+      _, base_lvl, retest_lvl, total_len, arch_mult_actual, start_dt, early_imp_close = (
+          best_top
+      )
+      lvl_val = round(mean([base_lvl, retest_lvl]), 5)
+      found = {
+          "pattern": "DOUBLE_TOP",
+          "direction": "SHORT",
+          "bias_30m": bias_30m,
+          "level": lvl_val,
+          "arch_start_dt": start_dt,
+          "pattern_candles": total_len,
+          "arch_vs_first_mult": arch_mult_actual,
+          "early_impulse_closeback": early_imp_close,
+          "zone_freshness": evaluate_zone_freshness(
+              lvl_val, candles_30m, candles_3h
+          ),
+          "max_age_hours": max_age_hours,
+          "last_candle": last,
+          "impulse_ratio": round(last_body / last_range, 2),
+      }
 
   if not found:
     return None
 
-  found["matrix_5m"] = evaluate_volume_matrix(candles_5m, lookback=200, multiplier=1.60)
-  found["matrix_30m"] = evaluate_volume_matrix(candles_30m, lookback=150, multiplier=1.50)
+  found["matrix_5m"] = matrix_5m
+  found["matrix_30m"] = matrix_30m
   return found
 
 
@@ -360,18 +450,18 @@ def detect_5m_candidate(
     candles_30m: list[dict],
     bias_30m: str,
     aligned_3h: bool,
+    candles_3h: list[dict] | None = None,
     lookback_candles: int = 6,
-    arch_min_avg_mult: float | None = None,
 ) -> dict | None:
   """
-    ამოწმებს ბოლო `lookback_candles` ხუთწუთიან სანთელს (6 = 30 წუთი), რადგან
-    სკანირება ყოველ 30 წუთში ერთხელ ხდება. აბრუნებს ყველაზე ახალ პატერნს.
-    დუბლიკატებს main.py-ში alert_key (წყვილი+პატერნი+სანთლის დრო) აფილტრავს.
+    ამოწმებს ბოლო `lookback_candles` ხუთწუთიან სანთელს (6 = 30 წუთი).
+    აბრუნებს ყველაზე ახალ პატერნს.
     """
   for k in range(lookback_candles):
     subset = candles_5m[: len(candles_5m) - k]
-    extra = {} if arch_min_avg_mult is None else {"arch_min_avg_mult": arch_min_avg_mult}
-    found = _detect_at(subset, candles_30m, bias_30m, aligned_3h, **extra)
+    found = _detect_at(
+        subset, candles_30m, bias_30m, aligned_3h, candles_3h=candles_3h
+    )
     if found:
       found["candles_ago"] = k
       return found
