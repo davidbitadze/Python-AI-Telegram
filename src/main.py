@@ -252,11 +252,11 @@ def main() -> None:
   for pair in PAIRS:
     print(f"\n--- [{pair}] ---")
     try:
-      candles_30m = fetch_with_retry(pair, "30min", outputsize=160)
+      candles_30m = fetch_with_retry(pair, "30min", outputsize=250)
       candles_30m = drop_forming_candle(candles_30m, now_tbilisi, minutes=30)
       bias_30m = infer_30m_bias(candles_30m)
 
-      candles_1h = fetch_with_retry(pair, "1h", outputsize=45)
+      candles_1h = fetch_with_retry(pair, "1h", outputsize=120)
       candles_1h = drop_forming_candle(candles_1h, now_tbilisi, minutes=60)
       candles_3h = build_3h_from_1h(candles_1h)
       aligned_3h = confirm_3h_alignment(candles_3h, bias_30m)
@@ -283,6 +283,7 @@ def main() -> None:
         candles_30m=candles_30m,
         bias_30m=bias_30m,
         aligned_3h=aligned_3h,
+        candles_3h=candles_3h,
     )
 
     print(
@@ -298,6 +299,7 @@ def main() -> None:
             candles_30m=candles_30m,
             bias_30m=bias_30m,
             aligned_3h=aligned_3h,
+            candles_3h=candles_3h,
             arch_min_avg_mult=3.0,
         )
         if near:
@@ -338,6 +340,15 @@ def main() -> None:
         f"arch={candidate.get('arch_vs_avg_mult')}x avg, candles={candidate.get('pattern_candles')}, "
         f"5M_vol_above={m5['above_threshold']} (x{m5['ratio']}), candle_dt={last_dt}"
     )
+
+    zone = candidate.get("zone_freshness") or {}
+    print(
+        f"[{pair}] ZONE: {zone.get('zone_status')} "
+        f"(30M touches={zone.get('touches_30m')}, 3H touches={zone.get('touches_3h')})"
+    )
+    if zone.get("fresh_enough") is False:
+      print(f"[{pair}] Result: SKIPPED_OVER_TESTED_ZONE")
+      continue
 
     cooldown_key = build_cooldown_key(pair, candidate["direction"])
     if is_in_cooldown(state, cooldown_key, now_tbilisi, COOLDOWN_MINUTES):
