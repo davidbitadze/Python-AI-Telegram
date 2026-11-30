@@ -33,14 +33,16 @@ notify=true only if quality_score >= 7, otherwise notify=false (the trader still
 
 
 def _is_daily_quota_error(err_str: str) -> bool:
-  """დღიური კვოტა (RPD): ამ მოდელზე გაგრძელებას აზრი არ აქვს -> სარეზერვო მოდელი."""
+  """დღიური კვოტა (RPD): ამ მოდელზე გაგრძელებას აზრი არ აქვს -> შემდეგი მოდელი."""
   low = err_str.lower()
   return "perday" in low or "per day" in low or "daily" in low
 
 
 def _is_minute_rate_limit(err_str: str) -> bool:
-  """წუთობრივი ლიმიტი (RPM): საკმარისია ცოტა ხნის მოცდა."""
-  return ("429" in err_str or "RESOURCE_EXHAUSTED" in err_str) and not _is_daily_quota_error(err_str)
+  """წუთობრივი ლიმიტი (RPM/TPM): მოკლე მოცდა."""
+  return (
+      "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
+  ) and not _is_daily_quota_error(err_str)
 
 
 def _is_transient_503(err_str: str) -> bool:
@@ -54,6 +56,7 @@ def _is_transient_503(err_str: str) -> bool:
 
 def _compact_candidate(c: dict) -> dict:
   """AI-ს მხოლოდ საჭირო, შეკუმშული ველები (ტოკენების ეკონომია)."""
+
   def mx(m: dict) -> dict:
     m = m or {}
     return {
@@ -87,17 +90,30 @@ def _compact_candidate(c: dict) -> dict:
   }
 
 
+def _build_model_chain() -> list[str]:
+  primary = (
+      os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
+  ).strip()
+  fallback = (
+      os.environ.get("GEMINI_FALLBACK_MODEL") or "gemini-3.8-flash"
+  ).strip()
+  tertiary = (
+      os.environ.get("GEMINI_TERTIARY_MODEL") or "gemini-2.5-flash-lite"
+  ).strip()
+
+  chain: list[str] = []
+  for m in (primary, fallback, tertiary):
+    if m and m not in chain:
+      chain.append(m)
+  return chain
+
+
 def evaluate_candidate(pair: str, candidate: dict, tbilisi_now_str: str) -> dict:
   api_key = os.environ.get("GEMINI_API_KEY")
   if not api_key:
     raise RuntimeError("GEMINI_API_KEY არ არის დაყენებული გარემოში.")
 
-  primary_model = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
-  fallback_model = os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.8-flash")
-  models_to_try = [primary_model]
-  if fallback_model and fallback_model != primary_model:
-    models_to_try.append(fallback_model)
-
+  models_to_try = _build_model_chain()
   client = genai.Client(api_key=api_key)
   prompt = (
       f"Time (Tbilisi): {tbilisi_now_str}\n"
@@ -119,6 +135,7 @@ def evaluate_candidate(pair: str, candidate: dict, tbilisi_now_str: str) -> dict
         last_exc = exc
         err_str = str(exc)
         if _is_daily_quota_error(err_str):
+          print(f"[{pair}] Daily quota hit on {model_name}; switching model.")
           break
         if _is_minute_rate_limit(err_str) and attempt < 1:
           time.sleep(20)
@@ -126,6 +143,9 @@ def evaluate_candidate(pair: str, candidate: dict, tbilisi_now_str: str) -> dict
         if _is_transient_503(err_str) and attempt < max_retries:
           time.sleep(10 * (attempt + 1))
           continue
+        print(
+            f"[{pair}] Model {model_name} failed ({err_str[:120]}); trying next if available."
+        )
         break
 
   raise last_exc
