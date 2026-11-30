@@ -1,9 +1,17 @@
 import json
 import os
+from pathlib import Path
 import time
 from google import genai
 from google.genai import types
 from pydantic import BaseModel
+
+MODELS_FILE = Path("config/gemini_models.txt")
+DEFAULT_MODELS = [
+    "gemini-3.1-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash-lite",
+]
 
 
 class SetupEvaluation(BaseModel):
@@ -90,19 +98,28 @@ def _compact_candidate(c: dict) -> dict:
   }
 
 
+def _load_models_from_file(path: Path = MODELS_FILE) -> list[str]:
+  """კითხულობს მოდელების კასკადს ტექსტური ფაილიდან (# კომენტარების და ცარიელი ხაზების გარდა)."""
+  if not path.exists():
+    return []
+  models: list[str] = []
+  for raw_line in path.read_text(encoding="utf-8").splitlines():
+    line = raw_line.split("#", 1)[0].strip()
+    if line and line not in models:
+      models.append(line)
+  return models
+
+
 def _build_model_chain() -> list[str]:
-  primary = (
-      os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
-  ).strip()
-  fallback = (
-      os.environ.get("GEMINI_FALLBACK_MODEL") or "gemini-3.8-flash"
-  ).strip()
-  tertiary = (
-      os.environ.get("GEMINI_TERTIARY_MODEL") or "gemini-2.5-flash-lite"
-  ).strip()
+  file_models = _load_models_from_file()
+  base_chain = file_models if file_models else DEFAULT_MODELS
+
+  env_primary = (os.environ.get("GEMINI_MODEL") or "").strip()
+  env_fallback = (os.environ.get("GEMINI_FALLBACK_MODEL") or "").strip()
+  env_tertiary = (os.environ.get("GEMINI_TERTIARY_MODEL") or "").strip()
 
   chain: list[str] = []
-  for m in (primary, fallback, tertiary):
+  for m in ([env_primary, env_fallback, env_tertiary] + base_chain):
     if m and m not in chain:
       chain.append(m)
   return chain
