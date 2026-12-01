@@ -135,8 +135,6 @@ def analyze_30m_trend(candles_30m: list[dict], lookback: int = 240) -> dict:
 def analyze_5m_trend(candles_5m: list[dict], lookback: int = 48) -> dict:
   """
     5M მიკრო-ტრენდი / ბოლო 4 საათის (48 სანთელი) მიმართულება.
-    გვეხმარება, რომ წინააღმდეგობიდან/დონიდან საპირისპირო იმპულსის დროს
-    არასწორი მიმართულება არ დაფიქსირდეს.
     """
   if not candles_5m or len(candles_5m) < 10:
     return {"bias": "RANGE", "net_move": 0.0}
@@ -165,9 +163,8 @@ def evaluate_mtf_context(
   """
     აერთიანებს 30M, 3H და 5M ანალიზს და განსაზღვრავს:
     - bias_30m: 'BULLISH' | 'BEARISH' | 'RANGE'
-    - aligned_3h: bool (თუ 3H მკვეთრად ეწინააღმდეგება 30M-ს, False)
-    - allowed_directions: set[str] ({'LONG'}, {'SHORT'}, {'LONG', 'SHORT'} ან set())
-    - trend_3h / trend_5m დეტალები
+    - aligned_3h: bool
+    - allowed_directions: set[str]
     """
   t30 = analyze_30m_trend(candles_30m)
   bias_30m = t30["bias"]
@@ -183,7 +180,6 @@ def evaluate_mtf_context(
       else {"bias": "RANGE", "net_move": 0.0}
   )
 
-  # თუ 30M ტრენდულია და 3H მკვეთრად საპირისპიროა -> კონფლიქტი
   if bias_30m == "BULLISH" and t3h["bias"] == "BEARISH":
     return {
         "bias_30m": bias_30m,
@@ -211,7 +207,6 @@ def evaluate_mtf_context(
   elif bias_30m == "BEARISH":
     allowed = {"SHORT"}
   else:
-    # RANGE-ზე: თუ 3H მკვეთრი მიმართულება აქვს, ვაძლევთ იმ მიმართულებას; თუ 3H-ც RANGE-ია, ორივეს
     if t3h["bias"] == "BULLISH":
       allowed = {"LONG"}
     elif t3h["bias"] == "BEARISH":
@@ -228,3 +223,22 @@ def evaluate_mtf_context(
       "trend_3h": t3h,
       "trend_5m": t5m,
   }
+
+
+def infer_30m_bias(candles_30m: list[dict], lookback: int = 240) -> str:
+  """თავსებადობის wrapper `technical_filter.py`-სა და `main.py`-სთვის."""
+  return analyze_30m_trend(candles_30m, lookback=lookback)["bias"]
+
+
+def confirm_3h_alignment(candles_3h: list[dict], bias_30m: str) -> bool:
+  """
+    ამოწმებს, რომ 3H ტრენდი მკვეთრად არ ეწინააღმდეგებოდეს 30M-ის მიმართულებას.
+    """
+  if bias_30m == "RANGE" or not candles_3h:
+    return True
+  t3h = analyze_3h_trend(candles_3h)
+  if bias_30m == "BULLISH":
+    return t3h["bias"] != "BEARISH"
+  if bias_30m == "BEARISH":
+    return t3h["bias"] != "BULLISH"
+  return True
