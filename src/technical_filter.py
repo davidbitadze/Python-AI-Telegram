@@ -2,14 +2,11 @@ import os
 from datetime import datetime, timedelta
 from statistics import mean
 
-# არკის მინიმალური სიღრმე საშუალო 5M დიაპაზონის ჯერადებში (ხმაურის ფილტრი).
-# შეიძლება შეიცვალოს GitHub-ში ცვლადით ARCH_MIN_AVG_MULT, კოდის შეცვლის გარეშე.
 ARCH_MIN_AVG_MULT = float(os.environ.get("ARCH_MIN_AVG_MULT") or 4.0)
 
-# „ნახმარი“ დონის ზღვარი: რამდენი ცალკე ვიზიტი ჰქონდა ფასს დონესთან 30M (ბოლო 120 სანთელი ~2.5 დღე)
-# და 3H (ბოლო 40 სანთელი ~5 დღე) ჭრილში. ზღვარს გადაცილებულ დონეზე სიგნალი არ იგზავნება.
-ZONE_MAX_30M_TOUCHES = int(os.environ.get("ZONE_MAX_30M_TOUCHES") or 6)
-ZONE_MAX_3H_TOUCHES = int(os.environ.get("ZONE_MAX_3H_TOUCHES") or 4)
+# „ნახმარი“ დონის ზღვარი: ჯგუფური შეხებების (კლასტერების) მაქსიმუმი 30M და 3H ჭრილში.
+ZONE_MAX_30M_TOUCHES = int(os.environ.get("ZONE_MAX_30M_TOUCHES") or 12)
+ZONE_MAX_3H_TOUCHES = int(os.environ.get("ZONE_MAX_3H_TOUCHES") or 6)
 
 
 def _parse_dt(dt_str: str | None) -> datetime | None:
@@ -45,24 +42,29 @@ def _avg_range(candles: list[dict], lookback: int = 20) -> float:
   return mean(ranges) if ranges else 0.0
 
 
-def _count_visits(
-    candles: list[dict], level: float, tol: float, min_gap: int
-) -> tuple[int, int]:
-  """რამდენჯერ „ეწვია“ ფასი დონეს: ზედიზედ შემხები სანთლები = ერთი ვიზიტი;
-  ახალი ვიზიტი იწყება, როცა დონესთან შეხების გარეშე მინიმუმ `min_gap` სანთელი გავიდა."""
-  visits = 0
-  dwell = 0
-  gap = min_gap
-  for c in candles:
-    touching = (c["low"] - tol) <= level <= (c["high"] + tol)
-    if touching:
-      dwell += 1
-      if gap >= min_gap:
-        visits += 1
-      gap = 0
-    else:
-      gap += 1
-  return visits, dwell
+def _count_touch_clusters(
+    candles: list[dict], level: float, tol: float, max_gap_bars: int = 4
+) -> int:
+  """
+    ითვლის დონესთან შეხების „ჯგუფებს“ (კლასტერებს): ახლო/თანმიმდევრულ შეხებებს
+    (როცა მათ შორის გამოტოვებული სანთლების რაოდენობა <= max_gap_bars) ერთ ჯგუფად აერთიანებს.
+    """
+  touch_indices = [
+      idx
+      for idx, c in enumerate(candles)
+      if (c["low"] - tol) <= level <= (c["high"] + tol)
+  ]
+  if not touch_indices:
+    return 0
+
+  clusters = 1
+  prev_idx = touch_indices[0]
+  for idx in touch_indices[1:]:
+    # idx - prev_idx - 1 = რამდენი სანთელი იყო გამოტოვებული შეხებებს შორის
+    if (idx - prev_idx - 1) > max_gap_bars:
+      clusters += 1
+    prev_idx = idx
+  return clusters
 
 
 def evaluate_zone_freshness(
@@ -72,7 +74,7 @@ def evaluate_zone_freshness(
     max_30m_touches: int = ZONE_MAX_30M_TOUCHES,
     max_3h_touches: int = ZONE_MAX_3H_TOUCHES,
 ) -> dict:
-  """დონის სიმტკიცის ტესტი: რამდენჯერ ეწვია ფასი ამ დონეს 30M/3H ჭრილში (ვიზიტები და არა სანთლები)."""
+  """დონის სიმტკიცის ტესტი ჯგუფური შეხებების მიხედვით 30M და 3H სანთლებზე."""
   if not candles_30m:
     return {
         "zone_status": "UNKNOWN",
@@ -82,34 +84,27 @@ def evaluate_zone_freshness(
     }
 
   avg_30m_rng = _avg_range(candles_30m, lookback=30)
-  tol_30m = max(avg_30m_rng * 0.3, level * 0.00015)
-  win_30m = candles_30m[-120:]
-  touches_30m, dwell_30m = _count_visits(win_30m, level, tol_30m, min_gap=3)
-
-  touches_3h = 0
-  dwell_3h = 0
-  win_3h: list[dict] = []
-  if candles_3h:
-    avg_3h_rng = _avg_range(candles_3h, lookback=16)
-    tol_3h = max(avg_3h_rng * 0.3, level * 0.0003)
-    win_3h = candles_3h[-40:]
-    touches_3h, dwell_3h = _count_visits(win_3h, level, tol_3h, min_gap=2)
-
-  # ჩხირკედელა: ფასი დონეს მუდმივად „ეკვრის“ (ცალკე ვიზიტები ერთიანდება), ამიტომ
-  # ვიზიტების გარდა ვამოწმებთ, სანთლების რა ნაწილი იმყოფებოდა დონესთან (>= 25%).
-  choppy = (
-      (win_30m and dwell_30m / len(win_30m) >= 0.25)
-      or (win_3h and dwell_3h / len(win_3h) >= 0.25)
+  tol_30m = max(avg_30m_rng * 0.35, level * 0.0003)
+  touches_30m = _count_touch_clusters(
+      candles_30m[-120:], level, tol_30m, max_gap_bars=4
   )
 
-  fresh_enough = (
-      touches_30m <= max_30m_touches
-      and touches_3h <= max_3h_touches
-      and not choppy
+  touches_3h = 0
+  if candles_3h:
+    avg_3h_rng = _avg_range(candles_3h, lookback=16)
+    tol_3h = max(avg_3h_rng * 0.35, level * 0.0006)
+    touches_3h = _count_touch_clusters(
+        candles_3h[-40:], level, tol_3h, max_gap_bars=2
+    )
+
+  fresh_enough = (touches_30m <= max_30m_touches) and (
+      touches_3h <= max_3h_touches
   )
   if not fresh_enough:
     zone_status = "OVER_TESTED_ZONE"
-  elif touches_30m >= max_30m_touches - 2 or touches_3h >= max_3h_touches - 1:
+  elif touches_30m >= max(4, max_30m_touches - 2) or touches_3h >= max(
+      2, max_3h_touches - 1
+  ):
     zone_status = "MODERATELY_TESTED_ZONE"
   else:
     zone_status = "FRESH_ZONE"
@@ -202,7 +197,6 @@ def evaluate_volume_matrix(
     else:
       proxy_hint = "MIXED_WICK_OR_WEAK_BODY_VERIFY_TV_CIRCLE"
   else:
-    # Fallback როცა Twelve Data volume-ს არ აბრუნებს: ფასის დიაპაზონის + სხეულის იმპულსი
     above_threshold = range_ratio >= 1.35 and body_strength >= 0.50
     ratio = 0.0
     volume_source = "RANGE_PROXY"
@@ -281,15 +275,7 @@ def _find_double_pattern(
     retest_recent: int,
     pre_bars: int,
 ) -> tuple | None:
-  """
-    ზოგადი Double Bottom (LONG) / Double Top (SHORT) ძებნა.
-    SHORT-ზე ფასები სარკისებურად გადაიქცევა, ამიტომ ლოგიკა ერთია.
-    დამატებითი ფილტრები (ხმაურის წინააღმდეგ):
-    - საწყისი სანთელი რეალური ექსტრემუმია წინა `pre_bars` სანთელთან შედარებით;
-    - არკის სიღრმე >= arch_mult_vs_first x საწყისი სანთელი და
-      >= arch_min_avg_mult x საშუალო დიაპაზონი (პაწაწინა სანთლით "შეღწევა" აღარ გამოვა);
-    - მეორე შეხება (retest) ბოლო `retest_recent` სანთელშია, ანუ სიგნალის სანთელს უკავშირდება.
-    """
+  """ზოგადი Double Bottom (LONG) / Double Top (SHORT) ძებნა 5M ფანჯარაში."""
   n = len(window)
   if direction == "LONG":
     ext = [c["low"] for c in window]
@@ -310,7 +296,6 @@ def _find_double_pattern(
     base_level = ext[start_idx]
     max_pierce = max(first_rng * max_pierce_mult, avg_rng * max_pierce_mult)
 
-    # საწყისი სანთელი წინა სანთლებზე დაბალი (ან ტოლი) უნდა იყოს
     if base_level > min(ext[start_idx - pre_bars : start_idx]):
       continue
     if last_ext < base_level - max_pierce:
@@ -368,10 +353,8 @@ def _detect_at(
 ) -> dict | None:
   """
     5M ეტაპი (მხოლოდ 30M + 3H კონტექსტის შემდეგ):
-    1) ფანჯარა იზღუდება ბოლო `max_age_hours` (36 საათით).
-    2) საწყისი მიბჯენა -> არკა (>= 2.5x საწყისი სანთელი და >= ARCH_MIN_AVG_MULT x საშ. დიაპაზონი, ნაგულისხმევი 4)
-       -> მეორე მიბჯენა დონეზე (ბოლო 2 სანთელში).
-    3) მთლიანი სტრუქტურა: მინიმუმ 14 სანთელი, ღრმა ჩახვრეტის გარეშე.
+    არკა იზომება 5M ფანჯარაში (ბოლო `max_age_hours`), ხოლო ბოლო სანთლისგან
+    მოითხოვება მხოლოდ ფონის/პატერნის შესაბამისი ფერი (irrespective of candle range/strength).
     """
   recent_5m = _filter_last_hours(candles_5m, hours=max_age_hours)
   if not aligned_3h or len(recent_5m) < max(20, min_pattern_candles + 2):
@@ -400,16 +383,13 @@ def _detect_at(
       ("LONG", "DOUBLE_BOTTOM", True),
       ("SHORT", "DOUBLE_TOP", False),
   ):
-    # ფონი (30M კვირა + 3H დადასტურება) განსაზღვრავს ერთადერთ დასაშვებ მიმართულებას;
-    # RANGE-ზე ორივე მიმართულება დასაშვებია.
     if (direction == "LONG" and bias_30m == "BEARISH") or (
         direction == "SHORT" and bias_30m == "BULLISH"
     ):
       continue
-    candle_ok = (
-        (last["close"] > last["open"]) if bullish else (last["close"] < last["open"])
-    ) and last_range >= avg_rng * 0.8
-    if not candle_ok:
+    # ფონის/მიმართულების შესაბამისი ფერი: LONG -> მწვანე (close > open), SHORT -> წითელი (close < open)
+    candle_color_ok = (last["close"] > last["open"]) if bullish else (last["close"] < last["open"])
+    if not candle_color_ok:
       continue
     best = _find_double_pattern(window, avg_rng, direction, last, **params)
     if best is None:
@@ -454,7 +434,6 @@ def detect_5m_candidate(
   """
     ამოწმებს ბოლო `lookback_candles` ხუთწუთიან სანთელს (6 = 30 წუთი), რადგან
     სკანირება ყოველ 30 წუთში ერთხელ ხდება. აბრუნებს ყველაზე ახალ პატერნს.
-    დუბლიკატებს main.py-ში alert_key (წყვილი+პატერნი+სანთლის დრო) აფილტრავს.
     """
   for k in range(lookback_candles):
     subset = candles_5m[: len(candles_5m) - k]
