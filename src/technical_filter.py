@@ -6,9 +6,9 @@ from statistics import mean
 # შეიძლება შეიცვალოს GitHub-ში ცვლადით ARCH_MIN_AVG_MULT, კოდის შეცვლის გარეშე.
 ARCH_MIN_AVG_MULT = float(os.environ.get("ARCH_MIN_AVG_MULT") or 4.0)
 
-# „ნახმარი“ დონის ზღვარი: რამდენჯერ შეეხო ფასი დონეს 30M (ბოლო 120 სანთელი ~2.5 დღე)
+# „ნახმარი“ დონის ზღვარი: რამდენი ცალკე ვიზიტი ჰქონდა ფასს დონესთან 30M (ბოლო 120 სანთელი ~2.5 დღე)
 # და 3H (ბოლო 40 სანთელი ~5 დღე) ჭრილში. ზღვარს გადაცილებულ დონეზე სიგნალი არ იგზავნება.
-ZONE_MAX_30M_TOUCHES = int(os.environ.get("ZONE_MAX_30M_TOUCHES") or 8)
+ZONE_MAX_30M_TOUCHES = int(os.environ.get("ZONE_MAX_30M_TOUCHES") or 6)
 ZONE_MAX_3H_TOUCHES = int(os.environ.get("ZONE_MAX_3H_TOUCHES") or 4)
 
 
@@ -45,6 +45,26 @@ def _avg_range(candles: list[dict], lookback: int = 20) -> float:
   return mean(ranges) if ranges else 0.0
 
 
+def _count_visits(
+    candles: list[dict], level: float, tol: float, min_gap: int
+) -> tuple[int, int]:
+  """რამდენჯერ „ეწვია“ ფასი დონეს: ზედიზედ შემხები სანთლები = ერთი ვიზიტი;
+  ახალი ვიზიტი იწყება, როცა დონესთან შეხების გარეშე მინიმუმ `min_gap` სანთელი გავიდა."""
+  visits = 0
+  dwell = 0
+  gap = min_gap
+  for c in candles:
+    touching = (c["low"] - tol) <= level <= (c["high"] + tol)
+    if touching:
+      dwell += 1
+      if gap >= min_gap:
+        visits += 1
+      gap = 0
+    else:
+      gap += 1
+  return visits, dwell
+
+
 def evaluate_zone_freshness(
     level: float,
     candles_30m: list[dict],
@@ -52,7 +72,7 @@ def evaluate_zone_freshness(
     max_30m_touches: int = ZONE_MAX_30M_TOUCHES,
     max_3h_touches: int = ZONE_MAX_3H_TOUCHES,
 ) -> dict:
-  """დონის სიმტკიცის ტესტი: რამდენი 30M/3H სანთელი შეეხო ამ დონეს (ბევრი შეხება = „ნახმარი“ ზონა)."""
+  """დონის სიმტკიცის ტესტი: რამდენჯერ ეწვია ფასი ამ დონეს 30M/3H ჭრილში (ვიზიტები და არა სანთლები)."""
   if not candles_30m:
     return {
         "zone_status": "UNKNOWN",
@@ -62,31 +82,34 @@ def evaluate_zone_freshness(
     }
 
   avg_30m_rng = _avg_range(candles_30m, lookback=30)
-  tol_30m = max(avg_30m_rng * 0.45, level * 0.0004)
-  touches_30m = sum(
-      1
-      for c in candles_30m[-120:]
-      if (c["low"] - tol_30m) <= level <= (c["high"] + tol_30m)
-  )
+  tol_30m = max(avg_30m_rng * 0.3, level * 0.00015)
+  win_30m = candles_30m[-120:]
+  touches_30m, dwell_30m = _count_visits(win_30m, level, tol_30m, min_gap=3)
 
   touches_3h = 0
+  dwell_3h = 0
+  win_3h: list[dict] = []
   if candles_3h:
     avg_3h_rng = _avg_range(candles_3h, lookback=16)
-    tol_3h = max(avg_3h_rng * 0.45, level * 0.0008)
-    touches_3h = sum(
-        1
-        for c in candles_3h[-40:]
-        if (c["low"] - tol_3h) <= level <= (c["high"] + tol_3h)
-    )
+    tol_3h = max(avg_3h_rng * 0.3, level * 0.0003)
+    win_3h = candles_3h[-40:]
+    touches_3h, dwell_3h = _count_visits(win_3h, level, tol_3h, min_gap=2)
 
-  fresh_enough = (touches_30m <= max_30m_touches) and (
-      touches_3h <= max_3h_touches
+  # ჩხირკედელა: ფასი დონეს მუდმივად „ეკვრის“ (ცალკე ვიზიტები ერთიანდება), ამიტომ
+  # ვიზიტების გარდა ვამოწმებთ, სანთლების რა ნაწილი იმყოფებოდა დონესთან (>= 25%).
+  choppy = (
+      (win_30m and dwell_30m / len(win_30m) >= 0.25)
+      or (win_3h and dwell_3h / len(win_3h) >= 0.25)
+  )
+
+  fresh_enough = (
+      touches_30m <= max_30m_touches
+      and touches_3h <= max_3h_touches
+      and not choppy
   )
   if not fresh_enough:
     zone_status = "OVER_TESTED_ZONE"
-  elif touches_30m >= max(4, max_30m_touches - 2) or touches_3h >= max(
-      2, max_3h_touches - 1
-  ):
+  elif touches_30m >= max_30m_touches - 2 or touches_3h >= max_3h_touches - 1:
     zone_status = "MODERATELY_TESTED_ZONE"
   else:
     zone_status = "FRESH_ZONE"
