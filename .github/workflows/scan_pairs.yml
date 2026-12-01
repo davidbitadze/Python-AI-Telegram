@@ -50,6 +50,8 @@ jobs:
           # არასავალდებულო: GitHub -> Settings -> Variables -> Actions
           ARCH_MIN_AVG_MULT: ${{ vars.ARCH_MIN_AVG_MULT }}
           MAX_AI_EVALS_PER_RUN: ${{ vars.MAX_AI_EVALS_PER_RUN }}
+          ZONE_MAX_30M_TOUCHES: ${{ vars.ZONE_MAX_30M_TOUCHES }}
+          ZONE_MAX_3H_TOUCHES: ${{ vars.ZONE_MAX_3H_TOUCHES }}
         run: python src/main.py
 
       - name: Save alert state
