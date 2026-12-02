@@ -1,5 +1,5 @@
-import json
 from datetime import datetime, timedelta
+import json
 from pathlib import Path
 
 STATE_FILE = Path("state/sent_alerts.json")
@@ -62,6 +62,53 @@ def is_in_cooldown(
   return timedelta(0) <= (now - last) < timedelta(minutes=minutes)
 
 
+def _zone_key(pair: str, direction: str) -> str:
+  return f"ZONE_{pair}_{direction}"
+
+
+def _pip_size(pair: str) -> float:
+  return 0.01 if "JPY" in pair.upper() else 0.0001
+
+
+def record_sent_zone(
+    state: dict, pair: str, direction: str, level: float, iso_ts: str
+) -> None:
+  """ინახავს ბოლო გაგზავნილი სიგნალის დონეს და დროს ~10–15 პუნქტის ფილტრისთვის."""
+  state[_zone_key(pair, direction)] = {
+      "level": round(float(level), 5),
+      "ts": iso_ts,
+  }
+
+
+def is_near_recent_zone_alert(
+    state: dict,
+    pair: str,
+    direction: str,
+    level: float,
+    now: datetime,
+    zone_pips: float = 12.0,
+    minutes: int = 120,
+) -> bool:
+  """
+    ბლოკავს დუბლირებულ სიგნალებს ერთსა და იმავე ~10–15 პუნქტიან ზონაში
+    (მაგ. AUDUSD 0.66351 და 0.66361 30 წუთში), თუნდაც წინა ალერტი AI-ს მიერ სუსტი ყოფილიყო.
+    """
+  entry = state.get(_zone_key(pair, direction))
+  if not isinstance(entry, dict):
+    return False
+  try:
+    last_ts = datetime.fromisoformat(entry["ts"])
+    last_lvl = float(entry["level"])
+  except (KeyError, TypeError, ValueError):
+    return False
+
+  if not (timedelta(0) <= (now - last_ts) < timedelta(minutes=minutes)):
+    return False
+
+  max_dist = zone_pips * _pip_size(pair)
+  return abs(float(level) - last_lvl) <= max_dist
+
+
 def mark_alert_sent(
     state: dict,
     alert_key: str,
@@ -80,8 +127,9 @@ def prune_old_entries(state: dict, now: datetime, days: int = 3) -> tuple[dict, 
   cutoff = now - timedelta(days=days)
   cleaned = {}
   for k, v in state.items():
+    raw_ts = v.get("ts") if isinstance(v, dict) else v
     try:
-      ts = datetime.fromisoformat(v)
+      ts = datetime.fromisoformat(raw_ts)
       if ts < cutoff:
         continue
     except (TypeError, ValueError):
