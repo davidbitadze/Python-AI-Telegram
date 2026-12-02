@@ -7,8 +7,8 @@ from trend_detector import confirm_3h_alignment, evaluate_mtf_context, infer_30m
 ARCH_MIN_AVG_MULT = float(os.environ.get("ARCH_MIN_AVG_MULT") or 4.0)
 
 # „ნახმარი“ დონის ზღვარი: ჯგუფური შეხებების (კლასტერების) მაქსიმუმი 30M და 3H ჭრილში.
-ZONE_MAX_30M_TOUCHES = int(os.environ.get("ZONE_MAX_30M_TOUCHES") or 12)
-ZONE_MAX_3H_TOUCHES = int(os.environ.get("ZONE_MAX_3H_TOUCHES") or 6)
+ZONE_MAX_30M_TOUCHES = int(os.environ.get("ZONE_MAX_30M_TOUCHES") or 6)
+ZONE_MAX_3H_TOUCHES = int(os.environ.get("ZONE_MAX_3H_TOUCHES") or 3)
 
 
 def _avg_range(candles: list[dict], lookback: int = 20) -> float:
@@ -60,15 +60,15 @@ def evaluate_zone_freshness(
     }
 
   avg_30m_rng = _avg_range(candles_30m, lookback=30)
-  tol_30m = max(avg_30m_rng * 0.35, level * 0.0003)
+  tol_30m = max(avg_30m_rng * 0.45, level * 0.0004)
   touches_30m = _count_touch_clusters(
-      candles_30m[-120:], level, tol_30m, max_gap_bars=4
+      candles_30m[-140:], level, tol_30m, max_gap_bars=4
   )
 
   touches_3h = 0
   if candles_3h:
     avg_3h_rng = _avg_range(candles_3h, lookback=16)
-    tol_3h = max(avg_3h_rng * 0.35, level * 0.0006)
+    tol_3h = max(avg_3h_rng * 0.40, level * 0.0007)
     touches_3h = _count_touch_clusters(
         candles_3h[-40:], level, tol_3h, max_gap_bars=2
     )
@@ -78,8 +78,8 @@ def evaluate_zone_freshness(
   )
   if not fresh_enough:
     zone_status = "OVER_TESTED_ZONE"
-  elif touches_30m >= max(4, max_30m_touches - 2) or touches_3h >= max(
-      2, max_3h_touches - 1
+  elif touches_30m >= max(4, max_30m_touches - 1) or touches_3h >= max(
+      2, max_3h_touches
   ):
     zone_status = "MODERATELY_TESTED_ZONE"
   else:
@@ -90,6 +90,93 @@ def evaluate_zone_freshness(
       "fresh_enough": fresh_enough,
       "touches_30m": touches_30m,
       "touches_3h": touches_3h,
+  }
+
+
+def _wave_direction(candles: list[dict], bars: int) -> dict:
+  """მოკლე შეჯამება კონკრეტული ფანჯრის მოძრაობაზე (დაზიპული ტალღა)."""
+  if not candles:
+    return {"dir": "FLAT", "move_x_atr": 0.0, "from": 0.0, "to": 0.0}
+  sub = candles[-min(len(candles), bars) :]
+  avg_rng = max(_avg_range(sub, lookback=min(len(sub), 20)), 1e-9)
+  start_p = float(sub[0]["open"])
+  end_p = float(sub[-1]["close"])
+  move = end_p - start_p
+  move_x = round(move / avg_rng, 2)
+  if move_x >= 2.0:
+    wdir = "UP"
+  elif move_x <= -2.0:
+    wdir = "DOWN"
+  else:
+    wdir = "FLAT"
+  return {
+      "dir": wdir,
+      "move_x_atr": move_x,
+      "from": round(start_p, 5),
+      "to": round(end_p, 5),
+  }
+
+
+def build_compressed_mtf_summary(
+    candles_30m: list[dict],
+    candles_3h: list[dict] | None,
+    candles_5m: list[dict],
+    direction: str,
+    level: float,
+    mtf: dict,
+) -> dict:
+  """
+    240 სანთლის ნედლი მასივის ნაცვლად აგებს „დაზიპულ“ MTF პასპორტს AI-სთვის:
+    - 30M 1-კვირიანი, 2-დღიანი (48 ბარი) და 1-დღიანი (24 ბარი) ტალღები
+    - სად დგას ფასი კვირის დიაპაზონში (0.0 = კვირის ფსკერი, 1.0 = კვირის წვერი)
+    - 3H მაკრო-ფონი და კონფლიქტი 30M ტალღასთან
+    - კონტრტრენდის პირდაპირი ნიშნები
+    """
+  w30_week = _wave_direction(candles_30m, 240)
+  w30_2d = _wave_direction(candles_30m, 48)
+  w30_1d = _wave_direction(candles_30m, 24)
+  w3h_macro = _wave_direction(candles_3h or [], 32)
+  w5_4h = _wave_direction(candles_5m, 48)
+
+  sub30 = candles_30m[-min(len(candles_30m), 240) :] if candles_30m else []
+  if sub30:
+    wk_hi = max(float(c["high"]) for c in sub30)
+    wk_lo = min(float(c["low"]) for c in sub30)
+    wk_span = max(wk_hi - wk_lo, 1e-9)
+    pos_in_week = round((level - wk_lo) / wk_span, 2)
+  else:
+    wk_hi, wk_lo, pos_in_week = level, level, 0.5
+
+  # კონტრტრენდულია, თუ LONG მოდის დაღმავალ 30M ტალღაში ან SHORT აღმავალ 30M ტალღაში
+  contra_30m_wave = (
+      direction == "LONG"
+      and (w30_2d["dir"] == "DOWN" or w30_week["dir"] == "DOWN")
+  ) or (
+      direction == "SHORT"
+      and (w30_2d["dir"] == "UP" or w30_week["dir"] == "UP")
+  )
+
+  # კონფლიქტი 30M-სა და 3H-ს შორის (მაგ. 30M DOWN, 3H UP)
+  t3h_bias = (mtf.get("trend_3h") or {}).get("bias", "RANGE")
+  htf_conflict = (
+      (w30_2d["dir"] == "DOWN" and (t3h_bias == "BULLISH" or w3h_macro["dir"] == "UP"))
+      or (w30_2d["dir"] == "UP" and (t3h_bias == "BEARISH" or w3h_macro["dir"] == "DOWN"))
+      or not bool(mtf.get("aligned_3h", True))
+  )
+
+  return {
+      "bias_30m_label": mtf.get("bias_30m", "RANGE"),
+      "bias_3h_label": t3h_bias,
+      "m30_week": w30_week,
+      "m30_2d": w30_2d,
+      "m30_1d": w30_1d,
+      "m30_week_hi": round(wk_hi, 5),
+      "m30_week_lo": round(wk_lo, 5),
+      "level_pos_in_week": pos_in_week,
+      "m3h_macro": w3h_macro,
+      "m5_4h": w5_4h,
+      "contra_30m_wave": contra_30m_wave,
+      "htf_conflict": htf_conflict,
   }
 
 
@@ -264,6 +351,14 @@ def _detect_at(
         "last_candle": last,
         "impulse_ratio": round(last_body / last_range, 2),
         "mtf_context": mtf,
+        "mtf_summary": build_compressed_mtf_summary(
+            candles_30m=candles_30m,
+            candles_3h=candles_3h,
+            candles_5m=recent_5m,
+            direction=direction,
+            level=pat["level"],
+            mtf=mtf,
+        ),
     }
     break
 
@@ -317,6 +412,7 @@ __all__ = [
     "ARCH_MIN_AVG_MULT",
     "ZONE_MAX_30M_TOUCHES",
     "ZONE_MAX_3H_TOUCHES",
+    "build_compressed_mtf_summary",
     "confirm_3h_alignment",
     "detect_5m_candidate",
     "evaluate_volume_matrix",
