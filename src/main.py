@@ -11,10 +11,12 @@ from alert_state import (
     build_daily_level_key,
     is_duplicate_alert,
     is_in_cooldown,
+    is_near_recent_zone_alert,
     load_state,
     mark_alert_sent,
     prune_old_daily_keys,
     prune_old_entries,
+    record_sent_zone,
     save_state,
 )
 from config import PAIRS, TBILISI_TZ, is_within_entry_window
@@ -37,6 +39,7 @@ MAX_AI_EVALS_PER_RUN = int(os.environ.get("MAX_AI_EVALS_PER_RUN") or 4)
 # (ნიშნით). როცა აღარ გვჭირდება, შეცვალე False-ზე.
 SEND_AI_REJECTED = True
 COOLDOWN_MINUTES = 120  # იგივე წყვილი+მიმართულება არაუმეტეს 2 საათში ერთხელ
+ZONE_PROX_PIPS = 12.0   # ~10–15 პუნქტიანი ზონის დუბლირების ფილტრი
 HEALTH_ERROR_THRESHOLD = 5  # ამდენ წყვილზე მონაცემის შეცდომისას -> health alert
 
 
@@ -118,6 +121,15 @@ def format_matrix_line(m5: dict, m30: dict) -> str:
       f"5M Matrix (200/1.60): <b>{'YES' if m5['above_threshold'] else 'NO'}</b> "
       f"(x{m5['ratio']}) | 30M (150/1.50): x{m30['ratio']}"
   )
+
+
+def format_score_verdict(score: int) -> str:
+  """3-საფეხურიანი ვიზუალური კლასიფიკაცია: 1-4 🔴, 5-7 🟡, 8-10 🟢."""
+  if score <= 4:
+    return f"🔴 Score: <b>{score}/10</b> — კრიტიკულად სუსტი / შეუსაბამო\n"
+  if score <= 7:
+    return f"🟡 Score: <b>{score}/10</b> — საშუალო / საყურადღებო\n"
+  return f"🟢 Score: <b>{score}/10</b> — ძლიერი / პრიორიტეტული\n"
 
 
 def check_watch_mode(
@@ -368,6 +380,20 @@ def main() -> None:
       print(f"[{pair}] Result: SKIPPED_COOLDOWN ({COOLDOWN_MINUTES} წთ, key={blocking_key})")
       continue
 
+    if is_near_recent_zone_alert(
+        state,
+        pair,
+        candidate["direction"],
+        candidate["level"],
+        now_tbilisi,
+        zone_pips=ZONE_PROX_PIPS,
+        minutes=COOLDOWN_MINUTES,
+    ):
+      print(
+          f"[{pair}] Result: SKIPPED_NEAR_ZONE_DUPLICATE (<= {ZONE_PROX_PIPS} pips, level={candidate['level']})"
+      )
+      continue
+
     if is_duplicate_alert(state, alert_key, daily_key):
       print(
           f"[{pair}] Result: SKIPPED_DUPLICATE (alert_key={alert_key}, daily_key={daily_key})"
@@ -394,12 +420,20 @@ def main() -> None:
     if quota_exhausted:
       print(f"[{item['pair']}] Result: QUOTA_EXHAUSTED -> technical alert")
       if send_ai_down_alert(item, "Gemini-ს კვოტა ამოიწურა"):
+        ts_iso = now_tbilisi.isoformat()
         mark_alert_sent(
             state,
             item["alert_key"],
             item["daily_key"],
-            now_tbilisi.isoformat(),
+            ts_iso,
             item["cooldown_key"],
+        )
+        record_sent_zone(
+            state,
+            item["pair"],
+            item["candidate"]["direction"],
+            item["candidate"]["level"],
+            ts_iso,
         )
         state_changed = True
         notified_count += 1
@@ -429,8 +463,12 @@ def main() -> None:
         quota_exhausted = True
       short = "კვოტა ამოიწურა" if quota_exhausted else "დროებითი შეცდომა"
       if send_ai_down_alert(item, f"Gemini: {short}"):
+        ts_iso = now_tbilisi.isoformat()
         mark_alert_sent(
-            state, alert_key, daily_key, now_tbilisi.isoformat(), item["cooldown_key"]
+            state, alert_key, daily_key, ts_iso, item["cooldown_key"]
+        )
+        record_sent_zone(
+            state, pair, candidate["direction"], candidate["level"], ts_iso
         )
         state_changed = True
         notified_count += 1
@@ -438,17 +476,14 @@ def main() -> None:
       continue
 
     notify_flag = bool(evaluation.get("notify"))
-    score = evaluation.get("quality_score", 0)
+    score = int(evaluation.get("quality_score") or 1)
     summary = evaluation.get("setup_summary", "")
     print(
         f"[{pair}] AI_EVAL: notify={notify_flag}, score={score}/10, summary={summary}"
     )
 
     if notify_flag or SEND_AI_REJECTED:
-      verdict = (
-          f"Score: <b>{score}/10</b> ✅\n" if notify_flag
-          else f"Score: <b>{score}/10</b> ⚠️ AI-ს აზრით სუსტია\n"
-      )
+      verdict = format_score_verdict(score)
       msg = (
           f"<b>{pair}</b> | {candidate['pattern']} ({candidate['direction']})\n"
           f"30M Bias: <b>{bias_30m}</b> | Level: <b>{candidate['level']}</b>\n"
@@ -467,13 +502,17 @@ def main() -> None:
         print(f"[{pair}] ERROR sending Telegram: {exc}")
         continue
 
-      # სუსტად შეფასებული სიგნალი cooldown-ს არ ამოქმედებს, რომ შემდეგი კარგი სიგნალი არ დაიბლოკოს
+      ts_iso = now_tbilisi.isoformat()
+      # სუსტად შეფასებული სიგნალი სრულ წყვილის cooldown-ს არ კეტავს, მაგრამ ~12 პუნქტიან ზონას კეტავს
       mark_alert_sent(
           state,
           alert_key,
           daily_key,
-          now_tbilisi.isoformat(),
+          ts_iso,
           item["cooldown_key"] if notify_flag else None,
+      )
+      record_sent_zone(
+          state, pair, candidate["direction"], candidate["level"], ts_iso
       )
       state_changed = True
       notified_count += 1
