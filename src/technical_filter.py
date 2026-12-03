@@ -1,10 +1,12 @@
 import os
 from statistics import mean
 
+from levels import detect_active_levels
 from patterns import filter_last_hours, find_double_pattern
 from trend_detector import confirm_3h_alignment, evaluate_mtf_context, infer_30m_bias
 
 ARCH_MIN_AVG_MULT = float(os.environ.get("ARCH_MIN_AVG_MULT") or 4.0)
+USE_LEVEL_ZONES = os.environ.get("USE_LEVEL_ZONES", "true").lower() == "true"
 
 # „ნახმარი“ დონის ზღვარი: ჯგუფური შეხებების (კლასტერების) მაქსიმუმი 30M და 3H ჭრილში.
 ZONE_MAX_30M_TOUCHES = int(os.environ.get("ZONE_MAX_30M_TOUCHES") or 6)
@@ -159,8 +161,14 @@ def build_compressed_mtf_summary(
   # კონფლიქტი 30M-სა და 3H-ს შორის (მაგ. 30M DOWN, 3H UP)
   t3h_bias = (mtf.get("trend_3h") or {}).get("bias", "RANGE")
   htf_conflict = (
-      (w30_2d["dir"] == "DOWN" and (t3h_bias == "BULLISH" or w3h_macro["dir"] == "UP"))
-      or (w30_2d["dir"] == "UP" and (t3h_bias == "BEARISH" or w3h_macro["dir"] == "DOWN"))
+      (
+          w30_2d["dir"] == "DOWN"
+          and (t3h_bias == "BULLISH" or w3h_macro["dir"] == "UP")
+      )
+      or (
+          w30_2d["dir"] == "UP"
+          and (t3h_bias == "BEARISH" or w3h_macro["dir"] == "DOWN")
+      )
       or not bool(mtf.get("aligned_3h", True))
   )
 
@@ -271,6 +279,24 @@ def evaluate_volume_matrix(
   }
 
 
+def _match_active_zone(
+    active_zones: list[dict],
+    direction: str,
+    level: float,
+    avg_rng: float,
+) -> dict | None:
+  """პოულობს მიმართულების შესაბამის აქტიურ 30M ზონას, რომელთანაც პატერნის დონე დგას."""
+  for z in active_zones:
+    if z.get("direction") != direction:
+      continue
+    z_low = float(z["zone_low"])
+    z_high = float(z["zone_high"])
+    pad = max((z_high - z_low) * 0.6, avg_rng * 2.0)
+    if (z_low - pad) <= level <= (z_high + pad):
+      return z
+  return None
+
+
 def _detect_at(
     candles_5m: list[dict],
     candles_30m: list[dict],
@@ -287,8 +313,8 @@ def _detect_at(
     allowed_directions: set[str] | None = None,
 ) -> dict | None:
   """
-    5M ეტაპი: იყენებს trend_detector-ის MTF კონტექსტს და patterns.py-ის
-    Double Bottom / Double Top ძებნას.
+    5M ეტაპი: იყენებს trend_detector-ის MTF კონტექსტს, levels.py-ის აქტიურ 30M ზონებს
+    და patterns.py-ის Double Bottom / Double Top ძებნას.
     """
   recent_5m = filter_last_hours(candles_5m, hours=max_age_hours)
   if not aligned_3h or len(recent_5m) < max(20, min_pattern_candles + 2):
@@ -303,6 +329,19 @@ def _detect_at(
       else mtf["allowed_directions"]
   )
   if not eff_allowed:
+    return None
+
+  eff_bias = bias_30m or mtf["bias_30m"]
+  active_zones = (
+      detect_active_levels(
+          candles_30m=candles_30m,
+          candles_3h=candles_3h,
+          bias_30m=eff_bias,
+      )
+      if USE_LEVEL_ZONES
+      else []
+  )
+  if USE_LEVEL_ZONES and not active_zones:
     return None
 
   avg_rng = _avg_range(recent_5m, lookback=20)
@@ -322,7 +361,9 @@ def _detect_at(
     if direction not in eff_allowed:
       continue
     # ფონის/მიმართულების შესაბამისი ფერი: LONG -> მწვანე, SHORT -> წითელი
-    candle_color_ok = (last_close > last_open) if bullish else (last_close < last_open)
+    candle_color_ok = (
+        (last_close > last_open) if bullish else (last_close < last_open)
+    )
     if not candle_color_ok:
       continue
 
@@ -341,9 +382,21 @@ def _detect_at(
     if pat is None:
       continue
 
+    matched_zone = None
+    if USE_LEVEL_ZONES:
+      matched_zone = _match_active_zone(
+          active_zones=active_zones,
+          direction=direction,
+          level=float(pat["level"]),
+          avg_rng=avg_rng,
+      )
+      if matched_zone is None:
+        continue
+
     found = {
         **pat,
-        "bias_30m": bias_30m or mtf["bias_30m"],
+        "bias_30m": eff_bias,
+        "level_zone": matched_zone,
         "zone_freshness": evaluate_zone_freshness(
             pat["level"], candles_30m, candles_3h
         ),
@@ -410,6 +463,7 @@ def detect_5m_candidate(
 
 __all__ = [
     "ARCH_MIN_AVG_MULT",
+    "USE_LEVEL_ZONES",
     "ZONE_MAX_30M_TOUCHES",
     "ZONE_MAX_3H_TOUCHES",
     "build_compressed_mtf_summary",
