@@ -123,6 +123,18 @@ def format_matrix_line(m5: dict, m30: dict) -> str:
   )
 
 
+def format_zone_line(candidate: dict) -> str:
+  lz = candidate.get("level_zone")
+  if not lz:
+    return ""
+  meta = lz.get("meta") or {}
+  pb_str = "YES" if meta.get("pullback_ended") else "NO"
+  return (
+      f"30M ზონა: <b>{lz.get('zone_low')}–{lz.get('zone_high')}</b> "
+      f"({lz.get('setup_type')} | pullback_end={pb_str} | crosses={lz.get('body_crosses')})\n"
+  )
+
+
 def format_score_verdict(score: int) -> str:
   """3-საფეხურიანი ვიზუალური კლასიფიკაცია: 1-4 🔴, 5-7 🟡, 8-10 🟢."""
   if score <= 4:
@@ -196,10 +208,16 @@ def run_telegram_test() -> None:
 def candidate_priority(item: dict) -> tuple:
   cand = item["candidate"]
   m5 = cand.get("matrix_5m", {})
+  lz = cand.get("level_zone") or {}
+  lz_meta = lz.get("meta") or {}
+  pullback_ok = 1 if lz_meta.get("pullback_ended") else 0
+  clean_score = -int(
+      lz.get("body_crosses") if lz.get("body_crosses") is not None else 99
+  )
   vol_ok = 1 if m5.get("above_threshold") else 0
   ratio = float(m5.get("ratio") or 0.0)
   impulse = float(cand.get("impulse_ratio") or 0.0)
-  return (vol_ok, ratio, impulse)
+  return (pullback_ok, clean_score, vol_ok, ratio, impulse)
 
 
 def send_ai_down_alert(item: dict, reason: str) -> bool:
@@ -209,6 +227,7 @@ def send_ai_down_alert(item: dict, reason: str) -> bool:
       f"⚠️ AI მიუწვდომელია, ტექნიკური სიგნალი:\n"
       f"<b>{item['pair']}</b> | {cand['pattern']} ({cand['direction']})\n"
       f"30M Bias: <b>{item['bias_30m']}</b> | Level: <b>{cand['level']}</b>\n"
+      f"{format_zone_line(cand)}"
       f"სიგნალის სანთელი: {cand['last_candle']['datetime']} "
       f"({signal_age_minutes(cand, datetime.now(TBILISI_TZ))} წთ-ის წინ დაიხურა)\n"
       f"დრო: {now} (თბილისი)\n"
@@ -338,6 +357,8 @@ def main() -> None:
     candidates_count += 1
     m5 = candidate["matrix_5m"]
     last_dt = candidate["last_candle"]["datetime"]
+    lz = candidate.get("level_zone") or {}
+    lz_meta = lz.get("meta") or {}
     alert_key = build_alert_key(
         pair, pattern_name, candidate["direction"], last_dt
     )
@@ -353,7 +374,9 @@ def main() -> None:
         f"[{pair}] CANDIDATE found: pattern={pattern_name}, dir={candidate['direction']}, "
         f"level={candidate['level']}, impulse={candidate.get('impulse_ratio')}, "
         f"arch={candidate.get('arch_vs_avg_mult')}x avg, candles={candidate.get('pattern_candles')}, "
-        f"5M_vol_above={m5['above_threshold']} (x{m5['ratio']}), candle_dt={last_dt}"
+        f"5M_vol_above={m5['above_threshold']} (x{m5['ratio']}), "
+        f"setup={lz.get('setup_type', 'NONE')}, pullback_end={lz_meta.get('pullback_ended', False)}, "
+        f"crosses={lz.get('body_crosses', '-')}, candle_dt={last_dt}"
     )
 
     zone = candidate.get("zone_freshness") or {}
@@ -487,6 +510,7 @@ def main() -> None:
       msg = (
           f"<b>{pair}</b> | {candidate['pattern']} ({candidate['direction']})\n"
           f"30M Bias: <b>{bias_30m}</b> | Level: <b>{candidate['level']}</b>\n"
+          f"{format_zone_line(candidate)}"
           f"{format_matrix_line(m5, m30)}\n"
           f"სიგნალის სანთელი: {last_dt} "
           f"({signal_age_minutes(candidate, datetime.now(TBILISI_TZ))} წთ-ის წინ დაიხურა)\n"
