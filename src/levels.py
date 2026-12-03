@@ -12,11 +12,6 @@ def _avg_range(candles: list[dict], lookback: int = 30) -> float:
 def _find_swings(
     candles: list[dict], left: int = 3, right: int = 3
 ) -> tuple[list[dict], list[dict]]:
-  """
-    პოულობს სტრუქტურულ სვინგ მაქსიმუმებს (swing highs) და მინიმუმებს (swing lows).
-    აბრუნებს (swing_highs, swing_lows), სადაც თითოეული ელემენტია:
-    {'index': int, 'price': float, 'datetime': str | None}
-    """
   highs: list[dict] = []
   lows: list[dict] = []
   n = len(candles)
@@ -59,9 +54,6 @@ def _cluster_swings(
     zone_half_width: float,
     min_touches: int = 2,
 ) -> list[dict]:
-  """
-    აჯგუფებს ახლომდებარე სვინგ წერტილებს ერთიან ფასის ზონად [low, high].
-    """
   if not swings:
     return []
 
@@ -86,18 +78,15 @@ def _cluster_swings(
     raw_low = min(prices)
     raw_high = max(prices)
     center = mean(prices)
-    # ზონას ვაძლევთ მინიმალურ სისქეს, რომ 1-პუნქტიანი ვიწრო ხაზი არ გამოვიდეს
     low = min(raw_low, center - zone_half_width * 0.5)
     high = max(raw_high, center + zone_half_width * 0.5)
-    last_idx = max(x["index"] for x in cl)
-    first_idx = min(x["index"] for x in cl)
     zones.append({
         "low": round(low, 5),
         "high": round(high, 5),
         "center": round(center, 5),
         "touches": len(cl),
-        "first_idx": first_idx,
-        "last_idx": last_idx,
+        "first_idx": min(x["index"] for x in cl),
+        "last_idx": max(x["index"] for x in cl),
     })
 
   return zones
@@ -109,12 +98,6 @@ def _measure_zone_chew(
     zone_high: float,
     start_idx: int = 0,
 ) -> tuple[int, int]:
-  """
-    ითვლის:
-    - touches: რამდენჯერ შეეხო სანთელი ზონას;
-    - body_crosses: რამდენჯერ გადაკვეთა სანთლის სხეულმა ზონა თავიდან ბოლომდე
-      (მაღალი body_crosses ნიშნავს 'გადათხრილ' / გაცვეთილ დონეს).
-    """
   touches = 0
   body_crosses = 0
   in_touch = False
@@ -141,33 +124,62 @@ def _measure_zone_chew(
   return touches, body_crosses
 
 
+def _pullback_wave_ended(
+    candles_after_break: list[dict], direction: str, avg_rng: float
+) -> bool:
+  """
+    ამოწმებს, დასრულდა თუ არა კორექციის ტალღა ზონაზე:
+    - LONG (BULLISH ტრენდი): გარღვევის შემდეგ იყო კორექციული ჩამოსვლა (წითელი სანთლები / დაბალი low),
+      და ბოლო 1-2 სანთელში ჩნდება მწვანე შებრუნება (close > open) და ახალი ღრმა low არ ჩნდება.
+    - SHORT (BEARISH ტრენდი): გარღვევის შემდეგ იყო კორექციული ასვლა (მწვანე სანთლები / მაღალი high),
+      და ბოლო 1-2 სანთელში ჩნდება წითელი შებრუნება (close < open) და ახალი მაღალი high არ ჩნდება.
+    """
+  if len(candles_after_break) < 2:
+    return False
+
+  last = candles_after_break[-1]
+  prev = candles_after_break[-2]
+  last_o, last_c = float(last["open"]), float(last["close"])
+  last_h, last_l = float(last["high"]), float(last["low"])
+  prev_l, prev_h = float(prev["low"]), float(prev["high"])
+
+  if direction == "LONG":
+    # კორექციის ტალღაში უნდა ყოფილიყო მინიმუმ ერთი დაღმავალი/კორექციული სანთელი
+    had_pullback = any(
+        float(c["close"]) < float(c["open"]) for c in candles_after_break[:-1]
+    )
+    turn_green = last_c > last_o
+    not_making_lower_low = last_l >= prev_l - avg_rng * 0.25
+    return had_pullback and turn_green and not_making_lower_low
+
+  if direction == "SHORT":
+    had_pullback = any(
+        float(c["close"]) > float(c["open"]) for c in candles_after_break[:-1]
+    )
+    turn_red = last_c < last_o
+    not_making_higher_high = last_h <= prev_h + avg_rng * 0.25
+    return had_pullback and turn_red and not_making_higher_high
+
+  return False
+
+
 def _evaluate_trend_zone_state(
     candles_30m: list[dict],
     zone: dict,
     bias: str,
     avg_rng: float,
 ) -> dict | None:
-  """
-    ამოწმებს ტრენდულ მექანიკას ('გადაცდა -> დაბრუნდა კორექციაზე -> გაგრძელების მზადყოფნა'):
-    - BULLISH: ზონა იყო წინააღმდეგობა -> ფასი გადაცდა ზემოთ (BROKEN) ->
-      დაბრუნდა ზონასთან/ზედა ზღვართან (PULLBACK_RETEST) და არ ჩაიშალა ქვემოთ.
-    - BEARISH: ზონა იყო მხარდაჭერა -> ფასი გადაცდა ქვემოთ (BROKEN) ->
-      დაბრუნდა ზონასთან/ქვედა ზღვართან (PULLBACK_RETEST) და არ გაიჭრა ზემოთ.
-    """
   n = len(candles_30m)
   last_close = float(candles_30m[-1]["close"])
   z_low = zone["low"]
   z_high = zone["high"]
-  z_center = zone["center"]
   buffer = avg_rng * 0.85
 
-  # გარღვევა ვეძებოთ ზონის ჩამოყალიბების შემდეგ, ბოლო ~48 სანთელში (1 დღე 30M-ზე)
-  search_start = max(zone["first_idx"] + 1, n - 48)
+  search_start = max(zone["first_idx"] + 1, n - 60)
   if search_start >= n - 2:
     return None
 
   if bias == "BULLISH":
-    # 1. ფასი უნდა გადაცდეს ზონას ზემოთ (დახურვით z_high + მინიმალური მანძილი)
     breakout_idx = None
     min_break = z_high + avg_rng * 0.4
     for i in range(search_start, n - 1):
@@ -178,33 +190,31 @@ def _evaluate_trend_zone_state(
     if breakout_idx is None:
       return None
 
-    # 2. გარღვევის შემდეგ ფასი უნდა დაბრუნდეს ზონის სიახლოვეს (კორექცია)
     after_break = candles_30m[breakout_idx + 1 :]
-    if not after_break:
+    if len(after_break) < 2:
       return None
 
     min_pullback_low = min(float(c["low"]) for c in after_break)
-    # არ უნდა ჩაიშალოს ღრმად ზონის ქვემოთ
     if last_close < z_low - buffer:
       return None
 
-    # ფასი ახლოს უნდა იყოს ზონასთან (ან ახლახან შეეხო მას)
     recent_low = min(float(c["low"]) for c in after_break[-6:])
     dist_to_zone = last_close - z_high
     touched_retest = min_pullback_low <= z_high + buffer
     currently_near = -buffer <= dist_to_zone <= avg_rng * 1.6
+    pullback_ended = _pullback_wave_ended(after_break, "LONG", avg_rng)
 
-    if touched_retest and currently_near:
+    if touched_retest and currently_near and pullback_ended:
       return {
           "setup_type": "TREND_RETEST_CONTINUATION",
           "direction": "LONG",
-          "state": "PULLBACK_AT_ZONE",
+          "state": "PULLBACK_ENDED_AT_ZONE",
+          "pullback_ended": True,
           "breakout_bars_ago": n - 1 - breakout_idx,
           "retest_extreme": round(recent_low, 5),
       }
 
   elif bias == "BEARISH":
-    # 1. ფასი უნდა გადაცდეს ზონას ქვემოთ
     breakout_idx = None
     max_break = z_low - avg_rng * 0.4
     for i in range(search_start, n - 1):
@@ -215,9 +225,8 @@ def _evaluate_trend_zone_state(
     if breakout_idx is None:
       return None
 
-    # 2. გარღვევის შემდეგ კორექცია უკან ზონისკენ
     after_break = candles_30m[breakout_idx + 1 :]
-    if not after_break:
+    if len(after_break) < 2:
       return None
 
     max_pullback_high = max(float(c["high"]) for c in after_break)
@@ -228,12 +237,14 @@ def _evaluate_trend_zone_state(
     dist_to_zone = z_low - last_close
     touched_retest = max_pullback_high >= z_low - buffer
     currently_near = -buffer <= dist_to_zone <= avg_rng * 1.6
+    pullback_ended = _pullback_wave_ended(after_break, "SHORT", avg_rng)
 
-    if touched_retest and currently_near:
+    if touched_retest and currently_near and pullback_ended:
       return {
           "setup_type": "TREND_RETEST_CONTINUATION",
           "direction": "SHORT",
-          "state": "PULLBACK_AT_ZONE",
+          "state": "PULLBACK_ENDED_AT_ZONE",
+          "pullback_ended": True,
           "breakout_bars_ago": n - 1 - breakout_idx,
           "retest_extreme": round(recent_high, 5),
       }
@@ -248,28 +259,6 @@ def detect_active_levels(
     lookback_30m: int = 240,
     max_body_crosses: int = 3,
 ) -> list[dict]:
-  """
-    მთავარი დონეებისა და ზონების დეტექტორი.
-    პოულობს მხოლოდ აქტიურ, სუფთა დონე-ზონებს, რომლებთანაც მიმდინარე ფასი
-    ახლოს იმყოფება და მზად არის პატერნის/ტრიგერის შესამოწმებლად.
-
-    აბრუნებს აქტიური ზონების სიას პრიორიტეტის მიხედვით დალაგებულს:
-    [
-        {
-            'level': float,          # ზონის ცენტრი
-            'zone_low': float,       # ზონის ქვედა საზღვარი
-            'zone_high': float,      # ზონის ზედა საზღვარი
-            'direction': 'LONG' | 'SHORT',
-            'setup_type': 'TREND_RETEST_CONTINUATION' | 'RANGE_BOUNDARY',
-            'source_tf': '30M' | '3H+30M',
-            'touches': int,
-            'body_crosses': int,
-            'quality': 'CLEAN' | 'MODERATE',
-            'meta': dict,
-        },
-        ...
-    ]
-    """
   if not candles_30m or len(candles_30m) < 60:
     return []
 
@@ -281,7 +270,6 @@ def detect_active_levels(
   last_close = float(recent_30m[-1]["close"])
   zone_half_width = avg_rng_30m * 0.45
 
-  # 1. სვინგების მოძიება 30M-ზე (და სურვილისამებრ 3H-ზე დადასტურება)
   sh_30m, sl_30m = _find_swings(recent_30m, left=3, right=3)
   sh_3h, sl_3h = ([], [])
   if candles_3h and len(candles_3h) >= 10:
@@ -289,10 +277,7 @@ def detect_active_levels(
 
   active_zones: list[dict] = []
 
-  # --- რეჟიმი A: ტრენდის გაგრძელება (Break -> Pullback/Retest -> Continuation) ---
   if bias_30m in ("BULLISH", "BEARISH"):
-    # BULLISH-ზე გვაინტერესებს ყოფილი წინააღმდეგობის ზონები (swing highs), რომლებიც გაირღვა
-    # BEARISH-ზე გვაინტერესებს ყოფილი მხარდაჭერის ზონები (swing lows), რომლებიც გაირღვა
     target_swings = sh_30m if bias_30m == "BULLISH" else sl_30m
     candidate_zones = _cluster_swings(
         target_swings, zone_half_width=zone_half_width, min_touches=1
@@ -311,7 +296,6 @@ def detect_active_levels(
       if state is None:
         continue
 
-      # ვამოწმებთ, ემთხვევა თუ არა 3H სვინგსაც
       htf_swings = sh_3h if bias_30m == "BULLISH" else sl_3h
       htf_match = any(
           abs(s["price"] - z["center"]) <= avg_rng_30m * 1.2 for s in htf_swings
@@ -330,7 +314,6 @@ def detect_active_levels(
           "meta": state,
       })
 
-  # --- რეჟიმი B: ფლეტი / RANGE (1-კვირიან ფანჯარაში 3-4 პიკი/ძირი საზღვრებზე) ---
   else:
     top_zones = _cluster_swings(
         sh_30m, zone_half_width=zone_half_width, min_touches=3
@@ -344,7 +327,6 @@ def detect_active_levels(
       touches, crosses = _measure_zone_chew(
           recent_30m, z["low"], z["high"], start_idx=z["first_idx"]
       )
-      # ფლეტის ჭერი არ უნდა იყოს შუაში გადათხრილი
       if crosses > 2:
         continue
       if z["low"] - proximity <= last_close <= z["high"] + proximity * 0.5:
@@ -358,7 +340,7 @@ def detect_active_levels(
             "touches": touches,
             "body_crosses": crosses,
             "quality": "CLEAN" if crosses == 0 else "MODERATE",
-            "meta": {"state": "AT_RANGE_TOP"},
+            "meta": {"state": "AT_RANGE_TOP", "pullback_ended": True},
         })
 
     for z in bot_zones:
@@ -378,10 +360,9 @@ def detect_active_levels(
             "touches": touches,
             "body_crosses": crosses,
             "quality": "CLEAN" if crosses == 0 else "MODERATE",
-            "meta": {"state": "AT_RANGE_BOTTOM"},
+            "meta": {"state": "AT_RANGE_BOTTOM", "pullback_ended": True},
         })
 
-  # პრიორიტეტი: ჯერ 3H+30M დადასტურებული, შემდეგ ნაკლები body_crosses, შემდეგ მეტი touches
   active_zones.sort(
       key=lambda item: (
           0 if item["source_tf"] == "3H+30M" else 1,
