@@ -4,10 +4,16 @@ from datetime import datetime
 import os
 from statistics import mean
 
-from config import PAIRS, TBILISI_TZ
-from levels import _avg_range, _find_swings, _measure_zone_chew
-from main import build_3h_from_1h, drop_forming_candle, fetch_with_retry
-from trend_detector import analyze_30m_trend, analyze_3h_trend
+try:
+  from src.config import PAIRS, TBILISI_TZ
+  from src.levels import _avg_range, _find_swings, _measure_zone_chew
+  from src.main import build_3h_from_1h, drop_forming_candle, fetch_with_retry
+  from src.trend_detector import analyze_30m_trend, analyze_3h_trend
+except ModuleNotFoundError:
+  from config import PAIRS, TBILISI_TZ
+  from levels import _avg_range, _find_swings, _measure_zone_chew
+  from main import build_3h_from_1h, drop_forming_candle, fetch_with_retry
+  from trend_detector import analyze_30m_trend, analyze_3h_trend
 
 
 def _cluster_structural_pivots(
@@ -15,7 +21,7 @@ def _cluster_structural_pivots(
     merge_tol: float,
     half_width: float,
 ) -> list[dict]:
-  """აჯგუფებს ახლომდგომ სტრუქტურულ პივოტებს ვიწრო, კონცენტრირებულ ზონაში."""
+  """აჯგუფებს ახლომდგომ სტრუქტურულ პივოტებს ერთიან სტრუქტურულ ნიშნულად."""
   if not pivots:
     return []
 
@@ -36,8 +42,8 @@ def _cluster_structural_pivots(
   for cl in clusters:
     prices = [x["price"] for x in cl]
     center = mean(prices)
-    low = min(min(prices), center - half_width * 0.4)
-    high = max(max(prices), center + half_width * 0.4)
+    low = center - half_width
+    high = center + half_width
     has_high = any(x["kind"] == "HIGH" for x in cl)
     has_low = any(x["kind"] == "LOW" for x in cl)
     max_impulse = max(x["impulse_atr"] for x in cl)
@@ -99,10 +105,10 @@ def _extract_3h_pivots(candles_3h: list[dict], avg_rng_3h: float) -> list[dict]:
 
 def _score_zone(z: dict, role: str) -> float:
   """
-    აფასებს ზონის სტრუქტურულ ხარისხს:
-    - უპირატესობა აქვს მკვეთრ ასხლეტას (max_impulse_atr),
-    - შუა დონისთვის (MID) ბონუსი აქვს Support<->Resistance Flip-ს,
-    - სხეულით გადაკვეთები (crosses) მკაცრად აკლებს ქულას.
+    აფასებს სტრუქტურული ნიშნულის ხარისხს:
+    - მკვეთრი ასხლეტა (max_impulse_atr),
+    - შუა დონისთვის (MID) Support<->Resistance Flip-ის ბონუსი,
+    - სხეულით გადაკვეთების (crosses) ჯარიმა.
     """
   score = z["max_impulse_atr"] * 2.2 + min(z["touches_3h"], 4) * 1.1
   if role == "MID" and z["is_flip"]:
@@ -121,23 +127,22 @@ def inspect_pair_levels(
   if not candles_3h or len(candles_3h) < 16 or not candles_30m:
     return {"pair": pair, "error": "INSUFFICIENT_DATA"}
 
-  # ვიყენებთ ბოლო ~14 სავაჭრო დღის 3H სტრუქტურას (~112 ბარი)
-  macro_3h = candles_3h[-min(len(candles_3h), 112) :]
-  avg_rng_3h = _avg_range(macro_3h, lookback=30)
+  # ვიყენებთ ბოლო ~8 სავაჭრო დღის 3H სტრუქტურას (~64 ბარი)
+  macro_3h = candles_3h[-min(len(candles_3h), 64) :]
+  avg_rng_3h = _avg_range(macro_3h, lookback=24)
   avg_rng_30m = _avg_range(candles_30m[-120:], lookback=40)
   if avg_rng_3h <= 0 or avg_rng_30m <= 0:
     return {"pair": pair, "error": "ZERO_RANGE"}
 
   last_close = float(candles_30m[-1]["close"])
   t30 = analyze_30m_trend(candles_30m[-240:])
-  t3h = analyze_3h_trend(macro_3h[-40:])
+  t3h = analyze_3h_trend(macro_3h[-32:])
 
   pivots = _extract_3h_pivots(macro_3h, avg_rng_3h)
-  # შერწყმის ბუფერი 3H-ზე და უფრო კომპაქტური ზონის ნახევარსიგანე 30M ATR-ით
   zones = _cluster_structural_pivots(
       pivots,
       merge_tol=avg_rng_3h * 0.55,
-      half_width=avg_rng_30m * 0.50,
+      half_width=avg_rng_30m * 0.35,
   )
 
   abs_hi = max(float(c["high"]) for c in macro_3h)
@@ -149,7 +154,6 @@ def inspect_pair_levels(
     touches_3h, crosses_3h = _measure_zone_chew(
         macro_3h, z["low"], z["high"], start_idx=z["first_idx"]
     )
-    # ვჭრით „დაჭყლეტილ“ კონსოლიდაციებს, სადაც სხეულები მრავალჯერ კვეთენ დონეს
     if crosses_3h > 2:
       continue
     pos = round((z["center"] - abs_lo) / span, 3)
@@ -199,17 +203,17 @@ def run_level_lab(pairs: list[str] | None = None) -> None:
       or PAIRS
   )
   print(
-      f"=== LEVEL LAB v2 (3H STRUCTURAL) | {now_tbilisi.strftime('%Y-%m-%d %H:%M %Z')} "
+      f"=== LEVEL LAB v3 (8d 3H POINT) | {now_tbilisi.strftime('%Y-%m-%d %H:%M %Z')} "
       f"| pairs={len(target_pairs)} ==="
   )
 
   for pair in target_pairs:
     try:
       c30 = drop_forming_candle(
-          fetch_with_retry(pair, "30min", outputsize=300), now_tbilisi, 30
+          fetch_with_retry(pair, "30min", outputsize=240), now_tbilisi, 30
       )
       c1h = drop_forming_candle(
-          fetch_with_retry(pair, "1h", outputsize=340), now_tbilisi, 60
+          fetch_with_retry(pair, "1h", outputsize=192), now_tbilisi, 60
       )
       c3h = build_3h_from_1h(c1h)
       res = inspect_pair_levels(pair, c30, c3h)
@@ -223,16 +227,16 @@ def run_level_lab(pairs: list[str] | None = None) -> None:
 
     print(
         f"\n[{pair}] close={res['close']} | 30M={res['bias_30m']} | 3H={res['bias_3h']} "
-        f"| 14d_macro=({res['macro_lo']} .. {res['macro_hi']})"
+        f"| 8d_macro=({res['macro_lo']} .. {res['macro_hi']})"
     )
     if not res["selected"]:
-      print("  -> სუფთა სტრუქტურული დონე ვერ მოიძებნა")
+      print("  -> სუფთა სტრუქტურული ნიშნული ვერ მოიძებნა")
       continue
 
     for label, z in res["selected"]:
       flip_tag = "FLIP" if z["is_flip"] else "SINGLE"
       print(
-          f"  -> {label:12s} | level={z['center']} ({z['low']}–{z['high']}) | pos={z['pos']} "
+          f"  -> {label:12s} | level={z['center']} | pos={z['pos']} "
           f"| {flip_tag:6s} | imp={z['max_impulse_atr']} ATR | crosses_3h={z['crosses_3h']} "
           f"| score={z['score']} | dist={z['dist_30m_atr']}x30M_ATR"
       )
