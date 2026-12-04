@@ -80,13 +80,16 @@ def _cluster_swings(
     center = mean(prices)
     low = min(raw_low, center - zone_half_width * 0.5)
     high = max(raw_high, center + zone_half_width * 0.5)
+    first_idx = min(x["index"] for x in cl)
+    last_idx = max(x["index"] for x in cl)
     zones.append({
         "low": round(low, 5),
         "high": round(high, 5),
         "center": round(center, 5),
         "touches": len(cl),
-        "first_idx": min(x["index"] for x in cl),
-        "last_idx": max(x["index"] for x in cl),
+        "first_idx": first_idx,
+        "last_idx": last_idx,
+        "span_bars": last_idx - first_idx,
     })
 
   return zones
@@ -128,11 +131,11 @@ def _pullback_wave_ended(
     candles_after_break: list[dict], direction: str, avg_rng: float
 ) -> bool:
   """
-    ამოწმებს, დასრულდა თუ არა კორექციის ტალღა ზონაზე:
-    - LONG (BULLISH ტრენდი): გარღვევის შემდეგ იყო კორექციული ჩამოსვლა (წითელი სანთლები / დაბალი low),
-      და ბოლო 1-2 სანთელში ჩნდება მწვანე შებრუნება (close > open) და ახალი ღრმა low არ ჩნდება.
-    - SHORT (BEARISH ტრენდი): გარღვევის შემდეგ იყო კორექციული ასვლა (მწვანე სანთლები / მაღალი high),
-      და ბოლო 1-2 სანთელში ჩნდება წითელი შებრუნება (close < open) და ახალი მაღალი high არ ჩნდება.
+    ამოწმებს, დასრულდა თუ არა კორექციის/მისვლის ტალღა ზონაზე:
+    - LONG: ზონისკენ ჩამოსვლის შემდეგ ბოლო სანთელში ჩნდება მწვანე შებრუნება
+      და ახალი ღრმა low აღარ იქმნება.
+    - SHORT: ზონისკენ ასვლის შემდეგ ბოლო სანთელში ჩნდება წითელი შებრუნება
+      და ახალი მაღალი high აღარ იქმნება.
     """
   if len(candles_after_break) < 2:
     return False
@@ -144,7 +147,6 @@ def _pullback_wave_ended(
   prev_l, prev_h = float(prev["low"]), float(prev["high"])
 
   if direction == "LONG":
-    # კორექციის ტალღაში უნდა ყოფილიყო მინიმუმ ერთი დაღმავალი/კორექციული სანთელი
     had_pullback = any(
         float(c["close"]) < float(c["open"]) for c in candles_after_break[:-1]
     )
@@ -252,12 +254,65 @@ def _evaluate_trend_zone_state(
   return None
 
 
+def _compute_macro_envelope(candles_30m: list[dict], avg_rng: float) -> dict:
+  """
+    ითვლის ფართო ფანჯრის (მრავალდღიანი 30M სტრუქტურის) ზედა და ქვედა საზღვრებს.
+    იყენებს სვინგების ექსტრემუმებს (მინიმუმ 2 სვინგი ან აბსოლუტური ექსტრემუმი),
+    რათა ლოკალური 1-2 დღიანი დონეები არ აირიოს მთავარ სტრუქტურულ საზღვრებში.
+    """
+  all_highs = [float(c["high"]) for c in candles_30m]
+  all_lows = [float(c["low"]) for c in candles_30m]
+  abs_hi = max(all_highs)
+  abs_lo = min(all_lows)
+  span = max(abs_hi - abs_lo, avg_rng)
+  return {
+      "range_high": round(abs_hi, 5),
+      "range_low": round(abs_lo, 5),
+      "range_span": round(span, 5),
+      "span_x_atr": round(span / max(avg_rng, 1e-9), 2),
+  }
+
+
+def _classify_range_zone(
+    zone: dict,
+    side: str,
+    envelope: dict,
+    avg_rng: float,
+    htf_match: bool,
+) -> tuple[str, str, float]:
+  """
+    განსაზღვრავს, დგას თუ არა ზონა ფართო მრავალდღიანი დიაპაზონის რეალურ საზღვარზე
+    (MACRO_BOUNDARY) თუ არის შიდა ლოკალური სვინგი (LOCAL_SWING).
+    """
+  r_lo = envelope["range_low"]
+  r_hi = envelope["range_high"]
+  r_span = max(envelope["range_span"], avg_rng)
+  pos_in_range = round((zone["center"] - r_lo) / r_span, 3)
+
+  # მრავალდღიანი ისტორიის სიგანე (მინ. ~1.5 დღე = 36 ცალი 30M სანთელი) ან 3H დადასტურება
+  multi_day_span = zone.get("span_bars", 0) >= 36 or htf_match
+
+  if side == "TOP":
+    dist_from_top = r_hi - zone["center"]
+    near_macro_edge = dist_from_top <= avg_rng * 2.5 or pos_in_range >= 0.78
+    if near_macro_edge and multi_day_span:
+      return "MACRO_BOUNDARY", "RANGE_BOUNDARY", pos_in_range
+    return "LOCAL_SWING", "LOCAL_SWING_LEVEL", pos_in_range
+
+  dist_from_bot = zone["center"] - r_lo
+  near_macro_edge = dist_from_bot <= avg_rng * 2.5 or pos_in_range <= 0.22
+  if near_macro_edge and multi_day_span:
+    return "MACRO_BOUNDARY", "RANGE_BOUNDARY", pos_in_range
+  return "LOCAL_SWING", "LOCAL_SWING_LEVEL", pos_in_range
+
+
 def detect_active_levels(
     candles_30m: list[dict],
     candles_3h: list[dict] | None = None,
     bias_30m: str = "RANGE",
     lookback_30m: int = 240,
     max_body_crosses: int = 3,
+    allow_local_in_range: bool = True,
 ) -> list[dict]:
   if not candles_30m or len(candles_30m) < 60:
     return []
@@ -269,6 +324,7 @@ def detect_active_levels(
 
   last_close = float(recent_30m[-1]["close"])
   zone_half_width = avg_rng_30m * 0.45
+  envelope = _compute_macro_envelope(recent_30m, avg_rng_30m)
 
   sh_30m, sl_30m = _find_swings(recent_30m, left=3, right=3)
   sh_3h, sl_3h = ([], [])
@@ -300,6 +356,16 @@ def detect_active_levels(
       htf_match = any(
           abs(s["price"] - z["center"]) <= avg_rng_30m * 1.2 for s in htf_swings
       )
+      pos_in_range = round(
+          (z["center"] - envelope["range_low"])
+          / max(envelope["range_span"], avg_rng_30m),
+          3,
+      )
+      boundary_type = (
+          "MACRO_STRUCTURE"
+          if (htf_match or z.get("span_bars", 0) >= 36)
+          else "LOCAL_STRUCTURE"
+      )
 
       active_zones.append({
           "level": z["center"],
@@ -307,21 +373,30 @@ def detect_active_levels(
           "zone_high": z["high"],
           "direction": state["direction"],
           "setup_type": state["setup_type"],
+          "boundary_type": boundary_type,
           "source_tf": "3H+30M" if htf_match else "30M",
           "touches": touches,
           "body_crosses": crosses,
           "quality": "CLEAN" if crosses <= 1 else "MODERATE",
-          "meta": state,
+          "meta": {
+              **state,
+              "boundary_type": boundary_type,
+              "pos_in_range": pos_in_range,
+              "span_bars_30m": z.get("span_bars", 0),
+              **envelope,
+          },
       })
 
   else:
+    # ფართო პერიოდის კლასტერები (min_touches=2 საკმარისია მრავალდღიანი მთავარი დონისთვის)
     top_zones = _cluster_swings(
-        sh_30m, zone_half_width=zone_half_width, min_touches=3
+        sh_30m, zone_half_width=zone_half_width, min_touches=2
     )
     bot_zones = _cluster_swings(
-        sl_30m, zone_half_width=zone_half_width, min_touches=3
+        sl_30m, zone_half_width=zone_half_width, min_touches=2
     )
     proximity = avg_rng_30m * 1.2
+    recent_tail = recent_30m[-8:]
 
     for z in top_zones:
       touches, crosses = _measure_zone_chew(
@@ -329,19 +404,45 @@ def detect_active_levels(
       )
       if crosses > 2:
         continue
-      if z["low"] - proximity <= last_close <= z["high"] + proximity * 0.5:
-        active_zones.append({
-            "level": z["center"],
-            "zone_low": z["low"],
-            "zone_high": z["high"],
-            "direction": "SHORT",
-            "setup_type": "RANGE_BOUNDARY",
-            "source_tf": "30M",
-            "touches": touches,
-            "body_crosses": crosses,
-            "quality": "CLEAN" if crosses == 0 else "MODERATE",
-            "meta": {"state": "AT_RANGE_TOP", "pullback_ended": True},
-        })
+      if not (z["low"] - proximity <= last_close <= z["high"] + proximity * 0.5):
+        continue
+
+      htf_match = any(
+          abs(s["price"] - z["center"]) <= avg_rng_30m * 1.2 for s in sh_3h
+      )
+      b_type, setup_type, pos_in_range = _classify_range_zone(
+          z, "TOP", envelope, avg_rng_30m, htf_match
+      )
+      if b_type == "LOCAL_SWING" and (
+          not allow_local_in_range or crosses > 1 or touches < 3
+      ):
+        continue
+
+      pb_ended = _pullback_wave_ended(recent_tail, "SHORT", avg_rng_30m)
+      active_zones.append({
+          "level": z["center"],
+          "zone_low": z["low"],
+          "zone_high": z["high"],
+          "direction": "SHORT",
+          "setup_type": setup_type,
+          "boundary_type": b_type,
+          "source_tf": "3H+30M" if htf_match else "30M",
+          "touches": touches,
+          "body_crosses": crosses,
+          "quality": "CLEAN" if crosses == 0 else "MODERATE",
+          "meta": {
+              "state": (
+                  "AT_MACRO_RANGE_TOP"
+                  if b_type == "MACRO_BOUNDARY"
+                  else "AT_LOCAL_SWING_HIGH"
+              ),
+              "boundary_type": b_type,
+              "pullback_ended": pb_ended,
+              "pos_in_range": pos_in_range,
+              "span_bars_30m": z.get("span_bars", 0),
+              **envelope,
+          },
+      })
 
     for z in bot_zones:
       touches, crosses = _measure_zone_chew(
@@ -349,22 +450,52 @@ def detect_active_levels(
       )
       if crosses > 2:
         continue
-      if z["low"] - proximity * 0.5 <= last_close <= z["high"] + proximity:
-        active_zones.append({
-            "level": z["center"],
-            "zone_low": z["low"],
-            "zone_high": z["high"],
-            "direction": "LONG",
-            "setup_type": "RANGE_BOUNDARY",
-            "source_tf": "30M",
-            "touches": touches,
-            "body_crosses": crosses,
-            "quality": "CLEAN" if crosses == 0 else "MODERATE",
-            "meta": {"state": "AT_RANGE_BOTTOM", "pullback_ended": True},
-        })
+      if not (z["low"] - proximity * 0.5 <= last_close <= z["high"] + proximity):
+        continue
+
+      htf_match = any(
+          abs(s["price"] - z["center"]) <= avg_rng_30m * 1.2 for s in sl_3h
+      )
+      b_type, setup_type, pos_in_range = _classify_range_zone(
+          z, "BOT", envelope, avg_rng_30m, htf_match
+      )
+      if b_type == "LOCAL_SWING" and (
+          not allow_local_in_range or crosses > 1 or touches < 3
+      ):
+        continue
+
+      pb_ended = _pullback_wave_ended(recent_tail, "LONG", avg_rng_30m)
+      active_zones.append({
+          "level": z["center"],
+          "zone_low": z["low"],
+          "zone_high": z["high"],
+          "direction": "LONG",
+          "setup_type": setup_type,
+          "boundary_type": b_type,
+          "source_tf": "3H+30M" if htf_match else "30M",
+          "touches": touches,
+          "body_crosses": crosses,
+          "quality": "CLEAN" if crosses == 0 else "MODERATE",
+          "meta": {
+              "state": (
+                  "AT_MACRO_RANGE_BOTTOM"
+                  if b_type == "MACRO_BOUNDARY"
+                  else "AT_LOCAL_SWING_LOW"
+              ),
+              "boundary_type": b_type,
+              "pullback_ended": pb_ended,
+              "pos_in_range": pos_in_range,
+              "span_bars_30m": z.get("span_bars", 0),
+              **envelope,
+          },
+      })
 
   active_zones.sort(
       key=lambda item: (
+          0
+          if item.get("boundary_type")
+          in ("MACRO_BOUNDARY", "MACRO_STRUCTURE")
+          else 1,
           0 if item["source_tf"] == "3H+30M" else 1,
           item["body_crosses"],
           -item["touches"],
