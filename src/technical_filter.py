@@ -1,7 +1,7 @@
 import os
 from statistics import mean
 
-from levels import detect_active_levels
+from levels import _avg_range, compute_8d_structural_levels, detect_active_levels
 from patterns import filter_last_hours, find_double_pattern
 from trend_detector import confirm_3h_alignment, evaluate_mtf_context, infer_30m_bias
 
@@ -13,21 +13,13 @@ ZONE_MAX_30M_TOUCHES = int(os.environ.get("ZONE_MAX_30M_TOUCHES") or 6)
 ZONE_MAX_3H_TOUCHES = int(os.environ.get("ZONE_MAX_3H_TOUCHES") or 3)
 
 
-def _avg_range(candles: list[dict], lookback: int = 20) -> float:
-  if not candles:
-    return 0.0
-  subset = candles[-lookback:]
-  ranges = [max(0.0, float(c["high"]) - float(c["low"])) for c in subset]
-  return mean(ranges) if ranges else 0.0
-
-
 def _count_touch_clusters(
     candles: list[dict], level: float, tol: float, max_gap_bars: int = 4
 ) -> int:
   """
-    ითვლის დონესთან შეხების „ჯგუფებს“ (კლასტერებს): ახლო/თანმიმდევრულ შეხებებს
-    (როცა მათ შორის გამოტოვებული სანთლების რაოდენობა <= max_gap_bars) ერთ ჯგუფად აერთიანებს.
-    """
+  ითვლის დონესთან შეხების „ჯგუფებს“ (კლასტერებს): ახლო/თანმიმდევრულ შეხებებს
+  (როცა მათ შორის გამოტოვებული სანთლების რაოდენობა <= max_gap_bars) ერთ ჯგუფად აერთიანებს.
+  """
   touch_indices = [
       idx
       for idx, c in enumerate(candles)
@@ -128,12 +120,12 @@ def build_compressed_mtf_summary(
     mtf: dict,
 ) -> dict:
   """
-    240 სანთლის ნედლი მასივის ნაცვლად აგებს „დაზიპულ“ MTF პასპორტს AI-სთვის:
-    - 30M 1-კვირიანი, 2-დღიანი (48 ბარი) და 1-დღიანი (24 ბარი) ტალღები
-    - სად დგას ფასი კვირის დიაპაზონში (0.0 = კვირის ფსკერი, 1.0 = კვირის წვერი)
-    - 3H მაკრო-ფონი და კონფლიქტი 30M ტალღასთან
-    - კონტრტრენდის პირდაპირი ნიშნები
-    """
+  240 სანთლის ნედლი მასივის ნაცვლად აგებს „დაზიპულ“ MTF პასპორტს AI-სთვის:
+  - 30M 1-კვირიანი, 2-დღიანი (48 ბარი) და 1-დღიანი (24 ბარი) ტალღები
+  - სად დგას ფასი კვირის დიაპაზონში (0.0 = კვირის ფსკერი, 1.0 = კვირის წვერი)
+  - 3H მაკრო-ფონი და კონფლიქტი 30M ტალღასთან
+  - კონტრტრენდის პირდაპირი ნიშნები
+  """
   w30_week = _wave_direction(candles_30m, 240)
   w30_2d = _wave_direction(candles_30m, 48)
   w30_1d = _wave_direction(candles_30m, 24)
@@ -149,7 +141,6 @@ def build_compressed_mtf_summary(
   else:
     wk_hi, wk_lo, pos_in_week = level, level, 0.5
 
-  # კონტრტრენდულია, თუ LONG მოდის დაღმავალ 30M ტალღაში ან SHORT აღმავალ 30M ტალღაში
   contra_30m_wave = (
       direction == "LONG"
       and (w30_2d["dir"] == "DOWN" or w30_week["dir"] == "DOWN")
@@ -158,7 +149,6 @@ def build_compressed_mtf_summary(
       and (w30_2d["dir"] == "UP" or w30_week["dir"] == "UP")
   )
 
-  # კონფლიქტი 30M-სა და 3H-ს შორის (მაგ. 30M DOWN, 3H UP)
   t3h_bias = (mtf.get("trend_3h") or {}).get("bias", "RANGE")
   htf_conflict = (
       (
@@ -192,11 +182,11 @@ def evaluate_volume_matrix(
     candles: list[dict], lookback: int, multiplier: float
 ) -> dict:
   """
-    A.Volume SMA - Davit's Matrix v3.8 (REST API ადაპტაცია 1M lower-TF მოთხოვნების გარეშე):
-    - 5M: lookback=200, multiplier=1.60
-    - 30M: lookback=150, multiplier=1.50
-    თუ volume მონაცემი არ მოდის (sma_vol == 0), იყენებს სანთლის დიაპაზონის/იმპულსის პროქსის.
-    """
+  A.Volume SMA - Davit's Matrix v3.8 (REST API ადაპტაცია 1M lower-TF მოთხოვნების გარეშე):
+  - 5M: lookback=200, multiplier=1.60
+  - 30M: lookback=150, multiplier=1.50
+  თუ volume მონაცემი არ მოდის (sma_vol == 0), იყენებს სანთლის დიაპაზონის/იმპულსის პროქსის.
+  """
   if not candles:
     return {
         "above_threshold": False,
@@ -234,7 +224,9 @@ def evaluate_volume_matrix(
   rng = max(last_high - last_low, 1e-9)
   body = last_close - last_open
   body_strength = round(abs(body) / rng, 2)
-  avg_rng = _avg_range(candles[:-1] if len(candles) > 1 else candles, lookback=20)
+  avg_rng = _avg_range(
+      candles[:-1] if len(candles) > 1 else candles, lookback=20
+  )
   range_ratio = round(rng / avg_rng, 2) if avg_rng > 0 else 0.0
 
   sma_vol = mean(vols) if vols else 0.0
@@ -279,6 +271,39 @@ def evaluate_volume_matrix(
   }
 
 
+def _match_8d_structural_level(
+    structural_8d: dict,
+    direction: str,
+    level: float,
+    avg_rng_30m: float,
+    avg_rng_5m: float,
+) -> dict | None:
+  """
+  პოულობს მიმართულების შესაბამის 8-დღიან 3H სტრუქტურულ ნიშნულს (TOP / MID / BOT):
+  - LONG-ისთვის დასაშვებია BOT ან MID ნიშნული,
+  - SHORT-ისთვის დასაშვებია TOP ან MID ნიშნული.
+  """
+  levels = structural_8d.get("levels") or []
+  if not levels:
+    return None
+
+  allowed_roles = {"BOT", "MID"} if direction == "LONG" else {"TOP", "MID"}
+  pad = max(avg_rng_30m * 0.90, avg_rng_5m * 3.0)
+
+  best_match: dict | None = None
+  best_dist = float("inf")
+  for item in levels:
+    if item.get("role") not in allowed_roles:
+      continue
+    target_lvl = float(item["level"])
+    dist = abs(level - target_lvl)
+    if dist <= pad and dist < best_dist:
+      best_dist = dist
+      best_match = item
+
+  return best_match
+
+
 def _match_active_zone(
     active_zones: list[dict],
     direction: str,
@@ -313,9 +338,9 @@ def _detect_at(
     allowed_directions: set[str] | None = None,
 ) -> dict | None:
   """
-    5M ეტაპი: იყენებს trend_detector-ის MTF კონტექსტს, levels.py-ის აქტიურ 30M ზონებს
-    და patterns.py-ის Double Bottom / Double Top ძებნას.
-    """
+  5M ეტაპი: იყენებს trend_detector-ის MTF კონტექსტს, 8-დღიან 3H სტრუქტურულ ნიშნულებს
+  და patterns.py-ის Double Bottom / Double Top ძებნას.
+  """
   recent_5m = filter_last_hours(candles_5m, hours=max_age_hours)
   if not aligned_3h or len(recent_5m) < max(20, min_pattern_candles + 2):
     return None
@@ -332,6 +357,12 @@ def _detect_at(
     return None
 
   eff_bias = bias_30m or mtf["bias_30m"]
+  avg_rng_30m = _avg_range(candles_30m[-120:], lookback=40)
+  avg_rng = _avg_range(recent_5m, lookback=20)
+  if avg_rng <= 0:
+    return None
+
+  structural_8d = compute_8d_structural_levels(candles_30m, candles_3h)
   active_zones = (
       detect_active_levels(
           candles_30m=candles_30m,
@@ -341,12 +372,6 @@ def _detect_at(
       if USE_LEVEL_ZONES
       else []
   )
-  if USE_LEVEL_ZONES and not active_zones:
-    return None
-
-  avg_rng = _avg_range(recent_5m, lookback=20)
-  if avg_rng <= 0:
-    return None
 
   last = recent_5m[-1]
   last_open = float(last["open"])
@@ -360,7 +385,6 @@ def _detect_at(
   for direction, bullish in (("LONG", True), ("SHORT", False)):
     if direction not in eff_allowed:
       continue
-    # ფონის/მიმართულების შესაბამისი ფერი: LONG -> მწვანე, SHORT -> წითელი
     candle_color_ok = (
         (last_close > last_open) if bullish else (last_close < last_open)
     )
@@ -382,23 +406,49 @@ def _detect_at(
     if pat is None:
       continue
 
-    matched_zone = None
-    if USE_LEVEL_ZONES:
-      matched_zone = _match_active_zone(
-          active_zones=active_zones,
-          direction=direction,
-          level=float(pat["level"]),
-          avg_rng=avg_rng,
-      )
-      if matched_zone is None:
-        continue
+    matched_8d = _match_8d_structural_level(
+        structural_8d=structural_8d,
+        direction=direction,
+        level=float(pat["level"]),
+        avg_rng_30m=avg_rng_30m,
+        avg_rng_5m=avg_rng,
+    )
+    if matched_8d is None:
+      continue
+
+    matched_zone = _match_active_zone(
+        active_zones=active_zones,
+        direction=direction,
+        level=float(pat["level"]),
+        avg_rng=avg_rng,
+    )
+    if USE_LEVEL_ZONES and matched_zone is None:
+      matched_zone = {
+          "level": matched_8d["level"],
+          "zone_low": matched_8d["level"],
+          "zone_high": matched_8d["level"],
+          "direction": direction,
+          "setup_type": f"8D_3H_{matched_8d['role']}",
+          "boundary_type": "MACRO_8D_3H",
+          "source_tf": "3H",
+          "touches": 1,
+          "body_crosses": matched_8d["crosses_3h"],
+          "quality": "CLEAN" if matched_8d["crosses_3h"] <= 1 else "MODERATE",
+          "meta": {
+              "state": f"AT_8D_{matched_8d['role']}",
+              "pullback_ended": True,
+              "structural_8d": structural_8d,
+          },
+      }
 
     found = {
         **pat,
         "bias_30m": eff_bias,
+        "structural_8d_level": matched_8d,
+        "structural_8d": structural_8d,
         "level_zone": matched_zone,
         "zone_freshness": evaluate_zone_freshness(
-            pat["level"], candles_30m, candles_3h
+            matched_8d["level"], candles_30m, candles_3h
         ),
         "max_age_hours": max_age_hours,
         "last_candle": last,
@@ -409,7 +459,7 @@ def _detect_at(
             candles_3h=candles_3h,
             candles_5m=recent_5m,
             direction=direction,
-            level=pat["level"],
+            level=matched_8d["level"],
             mtf=mtf,
         ),
     }
@@ -437,9 +487,9 @@ def detect_5m_candidate(
     arch_min_avg_mult: float | None = None,
 ) -> dict | None:
   """
-    ამოწმებს ბოლო `lookback_candles` ხუთწუთიან სანთელს (6 = 30 წუთი), რადგან
-    სკანირება ყოველ 30 წუთში ერთხელ ხდება. აბრუნებს ყველაზე ახალ პატერნს.
-    """
+  ამოწმებს ბოლო `lookback_candles` ხუთწუთიან სანთელს (6 = 30 წუთი), რადგან
+  სკანირება ყოველ 30 წუთში ერთხელ ხდება. აბრუნებს ყველაზე ახალ პატერნს.
+  """
   for k in range(lookback_candles):
     subset = candles_5m[: len(candles_5m) - k]
     extra = (
