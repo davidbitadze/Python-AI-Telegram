@@ -255,22 +255,112 @@ def _evaluate_trend_zone_state(
 
 
 def _compute_macro_envelope(candles_30m: list[dict], avg_rng: float) -> dict:
-  """
-    ითვლის ფართო ფანჯრის (მრავალდღიანი 30M სტრუქტურის) ზედა და ქვედა საზღვრებს.
-    იყენებს სვინგების ექსტრემუმებს (მინიმუმ 2 სვინგი ან აბსოლუტური ექსტრემუმი),
-    რათა ლოკალური 1-2 დღიანი დონეები არ აირიოს მთავარ სტრუქტურულ საზღვრებში.
-    """
+  """ითვლის 1-კვირიანი ფანჯრის ზედა, შუა (~50%) და ქვედა საორიენტაციო საზღვრებს."""
   all_highs = [float(c["high"]) for c in candles_30m]
   all_lows = [float(c["low"]) for c in candles_30m]
   abs_hi = max(all_highs)
   abs_lo = min(all_lows)
   span = max(abs_hi - abs_lo, avg_rng)
+  mid = (abs_hi + abs_lo) / 2.0
   return {
       "range_high": round(abs_hi, 5),
+      "range_mid": round(mid, 5),
       "range_low": round(abs_lo, 5),
       "range_span": round(span, 5),
       "span_x_atr": round(span / max(avg_rng, 1e-9), 2),
   }
+
+
+def _find_mid_pivot_zones(
+    candles_30m: list[dict],
+    sh_30m: list[dict],
+    sl_30m: list[dict],
+    sh_3h: list[dict],
+    sl_3h: list[dict],
+    envelope: dict,
+    avg_rng_30m: float,
+    zone_half_width: float,
+    bias_30m: str,
+) -> list[dict]:
+  """
+    პოულობს 1-კვირიანი დიაპაზონის შუაწელში (~35%–65%, 50%-ის მიდამოში) არსებულ
+    მძლავრ პოლარულ სტრუქტურულ ზონას (MACRO_MID_PIVOT), სადაც კორექციის ტალღა
+    ხშირად ბრუნდება (მაგ. EURAUD 1.64854).
+    """
+  r_lo = envelope["range_low"]
+  r_span = max(envelope["range_span"], avg_rng_30m)
+  last_close = float(candles_30m[-1]["close"])
+  recent_tail = candles_30m[-10:]
+  proximity = avg_rng_30m * 1.4
+
+  # პოლარული სვინგები: ვაერთიანებთ მაქსიმუმებსა და მინიმუმებს, რადგან შუა დონე
+  # ხშირად ხან მხარდაჭერად მუშაობს და ხან წინააღმდეგობად
+  all_swings = sh_30m + sl_30m
+  mid_candidates = _cluster_swings(
+      all_swings, zone_half_width=zone_half_width, min_touches=2
+  )
+  all_htf_swings = sh_3h + sl_3h
+
+  results: list[dict] = []
+  for z in mid_candidates:
+    pos = (z["center"] - r_lo) / r_span
+    if not (0.34 <= pos <= 0.66):
+      continue
+
+    htf_match = any(
+        abs(s["price"] - z["center"]) <= avg_rng_30m * 1.2
+        for s in all_htf_swings
+    )
+    # შუა ზონა უნდა იყოს მრავალდღიანი სტრუქტურული ნიშნული (არა ბოლო 3 საათის ხმაური)
+    if z.get("span_bars", 0) < 28 and not htf_match:
+      continue
+
+    touches, crosses = _measure_zone_chew(
+        candles_30m, z["low"], z["high"], start_idx=z["first_idx"]
+    )
+    if crosses > 3:
+      continue
+
+    # ფასი ახლოს უნდა იყოს შუა ზონასთან
+    if not (z["low"] - proximity <= last_close <= z["high"] + proximity):
+      continue
+
+    # საიდან მოვიდა ბოლო 12 სანთლის ტალღა: ქვემოდან ამოვიდა -> SHORT, ზემოდან ჩამოვიდა -> LONG
+    wave_start = float(candles_30m[-min(len(candles_30m), 12)]["open"])
+    if last_close >= wave_start:
+      direction = "SHORT"
+    else:
+      direction = "LONG"
+
+    # თუ 30M ტრენდი მკაფიოდ გამოკვეთილია, შუა ზონა მხოლოდ ტრენდის გაგრძელების მხარეს დავუშვათ
+    if bias_30m == "BEARISH" and direction != "SHORT":
+      continue
+    if bias_30m == "BULLISH" and direction != "LONG":
+      continue
+
+    pb_ended = _pullback_wave_ended(recent_tail, direction, avg_rng_30m)
+    results.append({
+        "level": z["center"],
+        "zone_low": z["low"],
+        "zone_high": z["high"],
+        "direction": direction,
+        "setup_type": "MID_PIVOT_RETEST",
+        "boundary_type": "MACRO_MID_PIVOT",
+        "source_tf": "3H+30M" if htf_match else "30M",
+        "touches": touches,
+        "body_crosses": crosses,
+        "quality": "CLEAN" if crosses <= 1 else "MODERATE",
+        "meta": {
+            "state": "AT_MACRO_MID_PIVOT",
+            "boundary_type": "MACRO_MID_PIVOT",
+            "pullback_ended": pb_ended,
+            "pos_in_range": round(pos, 3),
+            "span_bars_30m": z.get("span_bars", 0),
+            **envelope,
+        },
+    })
+
+  return results
 
 
 def _classify_range_zone(
@@ -280,16 +370,11 @@ def _classify_range_zone(
     avg_rng: float,
     htf_match: bool,
 ) -> tuple[str, str, float]:
-  """
-    განსაზღვრავს, დგას თუ არა ზონა ფართო მრავალდღიანი დიაპაზონის რეალურ საზღვარზე
-    (MACRO_BOUNDARY) თუ არის შიდა ლოკალური სვინგი (LOCAL_SWING).
-    """
   r_lo = envelope["range_low"]
   r_hi = envelope["range_high"]
   r_span = max(envelope["range_span"], avg_rng)
   pos_in_range = round((zone["center"] - r_lo) / r_span, 3)
 
-  # მრავალდღიანი ისტორიის სიგანე (მინ. ~1.5 დღე = 36 ცალი 30M სანთელი) ან 3H დადასტურება
   multi_day_span = zone.get("span_bars", 0) >= 36 or htf_match
 
   if side == "TOP":
@@ -333,6 +418,21 @@ def detect_active_levels(
 
   active_zones: list[dict] = []
 
+  # 1. კვირის შუა სტრუქტურული Pivot ზონები (~50%, 3 წერტილიდან შუა) - ყველა რეჟიმში
+  mid_zones = _find_mid_pivot_zones(
+      candles_30m=recent_30m,
+      sh_30m=sh_30m,
+      sl_30m=sl_30m,
+      sh_3h=sh_3h,
+      sl_3h=sl_3h,
+      envelope=envelope,
+      avg_rng_30m=avg_rng_30m,
+      zone_half_width=zone_half_width,
+      bias_30m=bias_30m,
+  )
+  active_zones.extend(mid_zones)
+
+  # 2. ტრენდული სტრუქტურული ზონები (Break -> Pullback -> Continuation)
   if bias_30m in ("BULLISH", "BEARISH"):
     target_swings = sh_30m if bias_30m == "BULLISH" else sl_30m
     candidate_zones = _cluster_swings(
@@ -387,8 +487,8 @@ def detect_active_levels(
           },
       })
 
+  # 3. ზედა და ქვედა დიაპაზონის საზღვრები (RANGE რეჟიმში)
   else:
-    # ფართო პერიოდის კლასტერები (min_touches=2 საკმარისია მრავალდღიანი მთავარი დონისთვის)
     top_zones = _cluster_swings(
         sh_30m, zone_half_width=zone_half_width, min_touches=2
     )
@@ -490,12 +590,16 @@ def detect_active_levels(
           },
       })
 
+  priority_map = {
+      "MACRO_BOUNDARY": 0,
+      "MACRO_STRUCTURE": 0,
+      "MACRO_MID_PIVOT": 1,
+      "LOCAL_STRUCTURE": 2,
+      "LOCAL_SWING": 3,
+  }
   active_zones.sort(
       key=lambda item: (
-          0
-          if item.get("boundary_type")
-          in ("MACRO_BOUNDARY", "MACRO_STRUCTURE")
-          else 1,
+          priority_map.get(item.get("boundary_type", ""), 4),
           0 if item["source_tf"] == "3H+30M" else 1,
           item["body_crosses"],
           -item["touches"],
