@@ -3,16 +3,16 @@ from __future__ import annotations
 from datetime import datetime
 import os
 
-from src.config import PAIRS, TBILISI_TZ
-from src.levels import (
+from config import PAIRS, TBILISI_TZ
+from levels import (
     _avg_range,
     _cluster_swings,
     _compute_macro_envelope,
     _find_swings,
     _measure_zone_chew,
 )
-from src.main import build_3h_from_1h, drop_forming_candle, fetch_with_retry
-from src.trend_detector import analyze_30m_trend, analyze_3h_trend
+from main import build_3h_from_1h, drop_forming_candle, fetch_with_retry
+from trend_detector import analyze_30m_trend, analyze_3h_trend
 
 
 def _bucket_label(pos: float) -> str:
