@@ -2,187 +2,105 @@ from __future__ import annotations
 
 from datetime import datetime
 import os
-from statistics import mean
 
-from src.config import PAIRS, TBILISI_TZ
-from src.levels import _avg_range, _find_swings, _measure_zone_chew
-from src.main import build_3h_from_1h, drop_forming_candle, fetch_with_retry
-from src.trend_detector import analyze_30m_trend, analyze_3h_trend
-
-
-def _cluster_structural_pivots(
-    pivots: list[dict],
-    merge_tol: float,
-    half_width: float,
-) -> list[dict]:
-  """აჯგუფებს ახლომდგომ სტრუქტურულ პივოტებს ვიწრო, კონცენტრირებულ ზონაში."""
-  if not pivots:
-    return []
-
-  sorted_p = sorted(pivots, key=lambda x: x["price"])
-  clusters: list[list[dict]] = []
-  cur: list[dict] = [sorted_p[0]]
-
-  for p in sorted_p[1:]:
-    c_mean = mean(item["price"] for item in cur)
-    if abs(p["price"] - c_mean) <= merge_tol:
-      cur.append(p)
-    else:
-      clusters.append(cur)
-      cur = [p]
-  clusters.append(cur)
-
-  zones: list[dict] = []
-  for cl in clusters:
-    prices = [x["price"] for x in cl]
-    center = mean(prices)
-    low = min(min(prices), center - half_width * 0.4)
-    high = max(max(prices), center + half_width * 0.4)
-    has_high = any(x["kind"] == "HIGH" for x in cl)
-    has_low = any(x["kind"] == "LOW" for x in cl)
-    max_impulse = max(x["impulse_atr"] for x in cl)
-    first_idx = min(x["index"] for x in cl)
-    last_idx = max(x["index"] for x in cl)
-
-    zones.append({
-        "center": round(center, 5),
-        "low": round(low, 5),
-        "high": round(high, 5),
-        "touches_3h": len(cl),
-        "is_flip": has_high and has_low,
-        "max_impulse_atr": round(max_impulse, 2),
-        "first_idx": first_idx,
-        "last_idx": last_idx,
-        "span_3h": last_idx - first_idx,
-    })
-
-  return zones
+from config import PAIRS, TBILISI_TZ
+from levels import (
+    _avg_range,
+    _cluster_swings,
+    _compute_macro_envelope,
+    _find_swings,
+    _measure_zone_chew,
+)
+from main import build_3h_from_1h, drop_forming_candle, fetch_with_retry
+from trend_detector import analyze_30m_trend, analyze_3h_trend
 
 
-def _extract_3h_pivots(candles_3h: list[dict], avg_rng_3h: float) -> list[dict]:
-  """
-    პოულობს 3H სვინგებს და ზომავს თითოეული წერტილიდან ფასის რეაქციის/ასხლეტის ძალას
-    (მომდევნო 4 ცალ 3H სანთელში = 12 საათში).
-    """
-  sh_3h, sl_3h = _find_swings(candles_3h, left=2, right=2)
-  n = len(candles_3h)
-  pivots: list[dict] = []
-
-  for s in sh_3h:
-    idx = s["index"]
-    look_end = min(n, idx + 5)
-    min_after = min(float(candles_3h[j]["low"]) for j in range(idx + 1, look_end))
-    impulse_atr = max(0.0, (s["price"] - min_after) / avg_rng_3h)
-    pivots.append({
-        "kind": "HIGH",
-        "index": idx,
-        "price": s["price"],
-        "datetime": s.get("datetime"),
-        "impulse_atr": impulse_atr,
-    })
-
-  for s in sl_3h:
-    idx = s["index"]
-    look_end = min(n, idx + 5)
-    max_after = max(float(candles_3h[j]["high"]) for j in range(idx + 1, look_end))
-    impulse_atr = max(0.0, (max_after - s["price"]) / avg_rng_3h)
-    pivots.append({
-        "kind": "LOW",
-        "index": idx,
-        "price": s["price"],
-        "datetime": s.get("datetime"),
-        "impulse_atr": impulse_atr,
-    })
-
-  return pivots
-
-
-def _score_zone(z: dict, role: str) -> float:
-  """
-    აფასებს ზონის სტრუქტურულ ხარისხს:
-    - უპირატესობა აქვს მკვეთრ ასხლეტას (max_impulse_atr),
-    - შუა დონისთვის (MID) ბონუსი აქვს Support<->Resistance Flip-ს,
-    - სხეულით გადაკვეთები (crosses) მკაცრად აკლებს ქულას.
-    """
-  score = z["max_impulse_atr"] * 2.2 + min(z["touches_3h"], 4) * 1.1
-  if role == "MID" and z["is_flip"]:
-    score += 3.5
-  elif z["is_flip"]:
-    score += 1.0
-  score -= z["crosses_3h"] * 3.0
-  return round(score, 2)
+def _bucket_label(pos: float) -> str:
+  if pos >= 0.75:
+    return "ზედა (TOP)"
+  if pos <= 0.25:
+    return "ქვედა (BOT)"
+  return "შუა (MID)"
 
 
 def inspect_pair_levels(
     pair: str,
     candles_30m: list[dict],
-    candles_3h: list[dict],
+    candles_3h: list[dict] | None = None,
+    lookback_30m: int = 240,
 ) -> dict:
-  if not candles_3h or len(candles_3h) < 16 or not candles_30m:
-    return {"pair": pair, "error": "INSUFFICIENT_DATA"}
+  recent_30m = candles_30m[-min(len(candles_30m), lookback_30m) :]
+  avg_rng = _avg_range(recent_30m, lookback=40)
+  if not recent_30m or avg_rng <= 0:
+    return {"pair": pair, "error": "NO_DATA"}
 
-  # ვიყენებთ ბოლო ~14 სავაჭრო დღის 3H სტრუქტურას (~112 ბარი)
-  macro_3h = candles_3h[-min(len(candles_3h), 112) :]
-  avg_rng_3h = _avg_range(macro_3h, lookback=30)
-  avg_rng_30m = _avg_range(candles_30m[-120:], lookback=40)
-  if avg_rng_3h <= 0 or avg_rng_30m <= 0:
-    return {"pair": pair, "error": "ZERO_RANGE"}
+  last_close = float(recent_30m[-1]["close"])
+  env = _compute_macro_envelope(recent_30m, avg_rng)
+  r_lo = env["range_low"]
+  r_span = max(env["range_span"], avg_rng)
 
-  last_close = float(candles_30m[-1]["close"])
-  t30 = analyze_30m_trend(candles_30m[-240:])
-  t3h = analyze_3h_trend(macro_3h[-40:])
+  t30 = analyze_30m_trend(recent_30m)
+  t3h = analyze_3h_trend(candles_3h or [])
 
-  pivots = _extract_3h_pivots(macro_3h, avg_rng_3h)
-  # შერწყმის ბუფერი 3H-ზე და უფრო კომპაქტური ზონის ნახევარსიგანე 30M ATR-ით
-  zones = _cluster_structural_pivots(
-      pivots,
-      merge_tol=avg_rng_3h * 0.55,
-      half_width=avg_rng_30m * 0.50,
+  sh_30m, sl_30m = _find_swings(recent_30m, left=3, right=3)
+  sh_3h, sl_3h = ([], [])
+  if candles_3h and len(candles_3h) >= 10:
+    sh_3h, sl_3h = _find_swings(candles_3h[-48:], left=2, right=2)
+
+  half_w = avg_rng * 0.45
+  all_htf = sh_3h + sl_3h
+
+  found_zones: list[dict] = []
+  groups = [
+      ("TOP", _cluster_swings(sh_30m, half_w, min_touches=2)),
+      ("BOT", _cluster_swings(sl_30m, half_w, min_touches=2)),
+      ("MID_POOL", _cluster_swings(sh_30m + sl_30m, half_w, min_touches=2)),
+  ]
+
+  for grp_name, zones in groups:
+    for z in zones:
+      pos = round((z["center"] - r_lo) / r_span, 3)
+      bucket = _bucket_label(pos)
+      if grp_name == "TOP" and bucket != "ზედა (TOP)":
+        continue
+      if grp_name == "BOT" and bucket != "ქვედა (BOT)":
+        continue
+      if grp_name == "MID_POOL" and bucket != "შუა (MID)":
+        continue
+
+      touches, crosses = _measure_zone_chew(
+          recent_30m, z["low"], z["high"], start_idx=z["first_idx"]
+      )
+      htf_match = any(
+          abs(s["price"] - z["center"]) <= avg_rng * 1.3 for s in all_htf
+      )
+      dist_atr = round(abs(last_close - z["center"]) / avg_rng, 2)
+
+      found_zones.append({
+          "bucket": bucket,
+          "center": z["center"],
+          "zone": f"{z['low']}–{z['high']}",
+          "pos": pos,
+          "span_bars": z.get("span_bars", 0),
+          "htf_3h": htf_match,
+          "touches": touches,
+          "crosses": crosses,
+          "dist_atr": dist_atr,
+      })
+
+  found_zones.sort(
+      key=lambda item: (item["dist_atr"], -int(item["htf_3h"]), item["crosses"])
   )
-
-  abs_hi = max(float(c["high"]) for c in macro_3h)
-  abs_lo = min(float(c["low"]) for c in macro_3h)
-  span = max(abs_hi - abs_lo, avg_rng_3h)
-
-  clean_zones: list[dict] = []
-  for z in zones:
-    touches_3h, crosses_3h = _measure_zone_chew(
-        macro_3h, z["low"], z["high"], start_idx=z["first_idx"]
-    )
-    # ვჭრით „დაჭყლეტილ“ კონსოლიდაციებს, სადაც სხეულები მრავალჯერ კვეთენ დონეს
-    if crosses_3h > 2:
-      continue
-    pos = round((z["center"] - abs_lo) / span, 3)
-    z["pos"] = pos
-    z["touches_3h_all"] = touches_3h
-    z["crosses_3h"] = crosses_3h
-    z["dist_30m_atr"] = round(abs(last_close - z["center"]) / avg_rng_30m, 2)
-    clean_zones.append(z)
-
-  top_pool = [z for z in clean_zones if z["pos"] >= 0.72]
-  bot_pool = [z for z in clean_zones if z["pos"] <= 0.28]
-  mid_pool = [z for z in clean_zones if 0.30 <= z["pos"] <= 0.70]
-
-  selected: list[tuple[str, dict]] = []
-  for label, role, pool in (
-      ("ზედა (TOP)", "TOP", top_pool),
-      ("შუა (MID)", "MID", mid_pool),
-      ("ქვედა (BOT)", "BOT", bot_pool),
-  ):
-    if not pool:
-      continue
-    best = max(pool, key=lambda item: _score_zone(item, role))
-    best["score"] = _score_zone(best, role)
-    selected.append((label, best))
 
   return {
       "pair": pair,
       "close": round(last_close, 5),
       "bias_30m": t30["bias"],
       "bias_3h": t3h["bias"],
-      "macro_lo": round(abs_lo, 5),
-      "macro_hi": round(abs_hi, 5),
-      "selected": selected,
+      "range_lo": env["range_low"],
+      "range_mid": env["range_mid"],
+      "range_hi": env["range_high"],
+      "zones": found_zones[:6],
   }
 
 
@@ -199,17 +117,17 @@ def run_level_lab(pairs: list[str] | None = None) -> None:
       or PAIRS
   )
   print(
-      f"=== LEVEL LAB v2 (3H STRUCTURAL) | {now_tbilisi.strftime('%Y-%m-%d %H:%M %Z')} "
+      f"=== LEVEL LAB SCAN | {now_tbilisi.strftime('%Y-%m-%d %H:%M %Z')} "
       f"| pairs={len(target_pairs)} ==="
   )
 
   for pair in target_pairs:
     try:
       c30 = drop_forming_candle(
-          fetch_with_retry(pair, "30min", outputsize=300), now_tbilisi, 30
+          fetch_with_retry(pair, "30min", outputsize=250), now_tbilisi, 30
       )
       c1h = drop_forming_candle(
-          fetch_with_retry(pair, "1h", outputsize=340), now_tbilisi, 60
+          fetch_with_retry(pair, "1h", outputsize=140), now_tbilisi, 60
       )
       c3h = build_3h_from_1h(c1h)
       res = inspect_pair_levels(pair, c30, c3h)
@@ -223,18 +141,16 @@ def run_level_lab(pairs: list[str] | None = None) -> None:
 
     print(
         f"\n[{pair}] close={res['close']} | 30M={res['bias_30m']} | 3H={res['bias_3h']} "
-        f"| 14d_macro=({res['macro_lo']} .. {res['macro_hi']})"
+        f"| macro=({res['range_lo']} / mid {res['range_mid']} / {res['range_hi']})"
     )
-    if not res["selected"]:
-      print("  -> სუფთა სტრუქტურული დონე ვერ მოიძებნა")
+    if not res["zones"]:
+      print("  -> დონეები ვერ დაჯგუფდა")
       continue
-
-    for label, z in res["selected"]:
-      flip_tag = "FLIP" if z["is_flip"] else "SINGLE"
+    for z in res["zones"]:
+      htf_tag = "3H+30M" if z["htf_3h"] else "30M_ONLY"
       print(
-          f"  -> {label:12s} | level={z['center']} ({z['low']}–{z['high']}) | pos={z['pos']} "
-          f"| {flip_tag:6s} | imp={z['max_impulse_atr']} ATR | crosses_3h={z['crosses_3h']} "
-          f"| score={z['score']} | dist={z['dist_30m_atr']}x30M_ATR"
+          f"  -> {z['bucket']:12s} | zone={z['zone']} (pos={z['pos']}) | {htf_tag:7s} "
+          f"| span={z['span_bars']}b | touches={z['touches']} | crosses={z['crosses']} | dist={z['dist_atr']} ATR"
       )
 
 
