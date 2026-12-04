@@ -39,7 +39,7 @@ MAX_AI_EVALS_PER_RUN = int(os.environ.get("MAX_AI_EVALS_PER_RUN") or 4)
 # (ნიშნით). როცა აღარ გვჭირდება, შეცვალე False-ზე.
 SEND_AI_REJECTED = True
 COOLDOWN_MINUTES = 120  # იგივე წყვილი+მიმართულება არაუმეტეს 2 საათში ერთხელ
-ZONE_PROX_PIPS = 12.0   # ~10–15 პუნქტიანი ზონის დუბლირების ფილტრი
+ZONE_PROX_PIPS = 12.0  # ~10–15 პუნქტიანი ზონის დუბლირების ფილტრი
 HEALTH_ERROR_THRESHOLD = 5  # ამდენ წყვილზე მონაცემის შეცდომისას -> health alert
 
 
@@ -86,10 +86,10 @@ def drop_forming_candle(
     candles: list[dict], now_tbilisi: datetime, minutes: int
 ) -> list[dict]:
   """
-    Twelve Data ბოლოს მიმდინარე (ჯერ დაუხურავ) სანთელსაც აბრუნებს. ასეთი სანთელი
-    სიგნალად არ გამოდგება (მაგ. 19:00 სანთელი 19:00:55-ზე უკვე „იმპულსად“ ჩაითვალა).
-    დრო თბილისის ზონაშია (market_data-ში timezone=Asia/Tbilisi).
-    """
+  Twelve Data ბოლოს მიმდინარე (ჯერ დაუხურავ) სანთელსაც აბრუნებს. ასეთი სანთელი
+  სიგნალად არ გამოდგება (მაგ. 19:00 სანთელი 19:00:55-ზე უკვე „იმპულსად“ ჩაითვალა).
+  დრო თბილისის ზონაშია (market_data-ში timezone=Asia/Tbilisi).
+  """
   if not candles:
     return candles
   last_dt = _parse_candle_dt(candles[-1]["datetime"])
@@ -107,7 +107,9 @@ def signal_age_minutes(candidate: dict, now_tbilisi: datetime) -> int:
   if dt is None:
     return candidate.get("candles_ago", 0) * 5
   closed_at = dt + timedelta(minutes=5)
-  return max(0, int((now_tbilisi.replace(tzinfo=None) - closed_at).total_seconds() // 60))
+  return max(
+      0, int((now_tbilisi.replace(tzinfo=None) - closed_at).total_seconds() // 60)
+  )
 
 
 def format_matrix_line(m5: dict, m30: dict) -> str:
@@ -123,6 +125,17 @@ def format_matrix_line(m5: dict, m30: dict) -> str:
   )
 
 
+def format_8d_level_line(candidate: dict) -> str:
+  s8 = candidate.get("structural_8d_level")
+  if not s8:
+    return ""
+  tag = "FLIP" if s8.get("is_flip") else "SINGLE"
+  return (
+      f"8D 3H Level ({s8.get('role')}): <b>{s8.get('level')}</b> "
+      f"({tag} | imp={s8.get('impulse_atr')} ATR | dist={s8.get('dist_30m_atr')}x30M_ATR)\n"
+  )
+
+
 def format_zone_line(candidate: dict) -> str:
   lz = candidate.get("level_zone")
   if not lz:
@@ -130,8 +143,8 @@ def format_zone_line(candidate: dict) -> str:
   meta = lz.get("meta") or {}
   pb_str = "YES" if meta.get("pullback_ended") else "NO"
   return (
-      f"30M ზონა: <b>{lz.get('zone_low')}–{lz.get('zone_high')}</b> "
-      f"({lz.get('setup_type')} | pullback_end={pb_str} | crosses={lz.get('body_crosses')})\n"
+      f"30M კონტექსტი: <b>{lz.get('setup_type')}</b> "
+      f"(pullback_end={pb_str} | crosses={lz.get('body_crosses')})\n"
   )
 
 
@@ -208,6 +221,8 @@ def run_telegram_test() -> None:
 def candidate_priority(item: dict) -> tuple:
   cand = item["candidate"]
   m5 = cand.get("matrix_5m", {})
+  s8 = cand.get("structural_8d_level") or {}
+  s8_score = float(s8.get("score") or 0.0)
   lz = cand.get("level_zone") or {}
   lz_meta = lz.get("meta") or {}
   pullback_ok = 1 if lz_meta.get("pullback_ended") else 0
@@ -217,7 +232,7 @@ def candidate_priority(item: dict) -> tuple:
   vol_ok = 1 if m5.get("above_threshold") else 0
   ratio = float(m5.get("ratio") or 0.0)
   impulse = float(cand.get("impulse_ratio") or 0.0)
-  return (pullback_ok, clean_score, vol_ok, ratio, impulse)
+  return (s8_score, pullback_ok, clean_score, vol_ok, ratio, impulse)
 
 
 def send_ai_down_alert(item: dict, reason: str) -> bool:
@@ -227,6 +242,7 @@ def send_ai_down_alert(item: dict, reason: str) -> bool:
       f"⚠️ AI მიუწვდომელია, ტექნიკური სიგნალი:\n"
       f"<b>{item['pair']}</b> | {cand['pattern']} ({cand['direction']})\n"
       f"30M Bias: <b>{item['bias_30m']}</b> | Level: <b>{cand['level']}</b>\n"
+      f"{format_8d_level_line(cand)}"
       f"{format_zone_line(cand)}"
       f"სიგნალის სანთელი: {cand['last_candle']['datetime']} "
       f"({signal_age_minutes(cand, datetime.now(TBILISI_TZ))} წთ-ის წინ დაიხურა)\n"
@@ -290,7 +306,7 @@ def main() -> None:
       candles_30m = drop_forming_candle(candles_30m, now_tbilisi, minutes=30)
       bias_30m = infer_30m_bias(candles_30m)
 
-      candles_1h = fetch_with_retry(pair, "1h", outputsize=120)
+      candles_1h = fetch_with_retry(pair, "1h", outputsize=192)
       candles_1h = drop_forming_candle(candles_1h, now_tbilisi, minutes=60)
       candles_3h = build_3h_from_1h(candles_1h)
       aligned_3h = confirm_3h_alignment(candles_3h, bias_30m)
@@ -326,7 +342,6 @@ def main() -> None:
     )
 
     if not candidate:
-      # „თითქმის“ სიგნალი: განმუხტული წესით (3x) იპოვებოდა? (მხოლოდ ლოგში, დასაკალიბრებლად)
       if ARCH_MIN_AVG_MULT > 3.0:
         near = detect_5m_candidate(
             candles_5m=candles_5m,
@@ -359,6 +374,7 @@ def main() -> None:
     last_dt = candidate["last_candle"]["datetime"]
     lz = candidate.get("level_zone") or {}
     lz_meta = lz.get("meta") or {}
+    s8 = candidate.get("structural_8d_level") or {}
     alert_key = build_alert_key(
         pair, pattern_name, candidate["direction"], last_dt
     )
@@ -372,9 +388,9 @@ def main() -> None:
 
     print(
         f"[{pair}] CANDIDATE found: pattern={pattern_name}, dir={candidate['direction']}, "
-        f"level={candidate['level']}, impulse={candidate.get('impulse_ratio')}, "
-        f"arch={candidate.get('arch_vs_avg_mult')}x avg, candles={candidate.get('pattern_candles')}, "
-        f"5M_vol_above={m5['above_threshold']} (x{m5['ratio']}), "
+        f"level={candidate['level']}, 8d_role={s8.get('role', '-')}, 8d_lvl={s8.get('level', '-')}, "
+        f"impulse={candidate.get('impulse_ratio')}, arch={candidate.get('arch_vs_avg_mult')}x avg, "
+        f"candles={candidate.get('pattern_candles')}, 5M_vol_above={m5['above_threshold']} (x{m5['ratio']}), "
         f"setup={lz.get('setup_type', 'NONE')}, pullback_end={lz_meta.get('pullback_ended', False)}, "
         f"crosses={lz.get('body_crosses', '-')}, candle_dt={last_dt}"
     )
@@ -389,7 +405,6 @@ def main() -> None:
       continue
 
     cooldown_key = build_cooldown_key(pair, candidate["direction"])
-    # ცვლილება მიმართულებაზე (LONG<->SHORT) ასევე გაჩერებულია cooldown-ის განმავლობაში
     opposite = "SHORT" if candidate["direction"] == "LONG" else "LONG"
     blocking_key = next(
         (
@@ -400,7 +415,9 @@ def main() -> None:
         None,
     )
     if blocking_key:
-      print(f"[{pair}] Result: SKIPPED_COOLDOWN ({COOLDOWN_MINUTES} წთ, key={blocking_key})")
+      print(
+          f"[{pair}] Result: SKIPPED_COOLDOWN ({COOLDOWN_MINUTES} წთ, key={blocking_key})"
+      )
       continue
 
     if is_near_recent_zone_alert(
@@ -437,7 +454,9 @@ def main() -> None:
   skipped_cap = queued_for_ai[MAX_AI_EVALS_PER_RUN:]
 
   for item in skipped_cap:
-    print(f"[{item['pair']}] Result: SKIPPED_AI_RUN_CAP (max={MAX_AI_EVALS_PER_RUN})")
+    print(
+        f"[{item['pair']}] Result: SKIPPED_AI_RUN_CAP (max={MAX_AI_EVALS_PER_RUN})"
+    )
 
   for item in selected_for_ai:
     if quota_exhausted:
@@ -510,6 +529,7 @@ def main() -> None:
       msg = (
           f"<b>{pair}</b> | {candidate['pattern']} ({candidate['direction']})\n"
           f"30M Bias: <b>{bias_30m}</b> | Level: <b>{candidate['level']}</b>\n"
+          f"{format_8d_level_line(candidate)}"
           f"{format_zone_line(candidate)}"
           f"{format_matrix_line(m5, m30)}\n"
           f"სიგნალის სანთელი: {last_dt} "
@@ -527,7 +547,6 @@ def main() -> None:
         continue
 
       ts_iso = now_tbilisi.isoformat()
-      # სუსტად შეფასებული სიგნალი სრულ წყვილის cooldown-ს არ კეტავს, მაგრამ ~12 პუნქტიან ზონას კეტავს
       mark_alert_sent(
           state,
           alert_key,
@@ -540,7 +559,10 @@ def main() -> None:
       )
       state_changed = True
       notified_count += 1
-      print(f"[{pair}] Result: SENT_TELEGRAM" + ("" if notify_flag else " (AI-weak)"))
+      print(
+          f"[{pair}] Result: SENT_TELEGRAM"
+          + ("" if notify_flag else " (AI-weak)")
+      )
     else:
       print(f"[{pair}] Result: NOT_NOTIFIED_BY_AI")
 
