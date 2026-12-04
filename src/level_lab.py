@@ -4,10 +4,10 @@ from datetime import datetime
 import os
 from statistics import mean
 
-from src.config import PAIRS, TBILISI_TZ
-from src.levels import _avg_range, _find_swings, _measure_zone_chew
-from src.main import build_3h_from_1h, drop_forming_candle, fetch_with_retry
-from src.trend_detector import analyze_30m_trend, analyze_3h_trend
+from config import PAIRS, TBILISI_TZ
+from levels import _avg_range, _find_swings, _measure_zone_chew
+from main import build_3h_from_1h, drop_forming_candle, fetch_with_retry
+from trend_detector import analyze_30m_trend, analyze_3h_trend
 
 
 def _cluster_structural_pivots(
