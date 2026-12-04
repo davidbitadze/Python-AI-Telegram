@@ -9,15 +9,21 @@ on:
         default: ""
         type: string
 
+# ერთ რიგში სკანერთან: Twelve Data-ს 8 მოთხოვნა/წთ ლიმიტი საერთოა
+concurrency:
+  group: scanner
+  cancel-in-progress: false
+
 jobs:
   run-level-lab:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
@@ -28,7 +34,7 @@ jobs:
 
       - name: Run level_lab
         env:
-          TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
+          MARKET_API_KEY: ${{ secrets.MARKET_API_KEY }}
           PAIRS_OVERRIDE: ${{ inputs.pairs }}
         run: |
-          python -m src.level_lab
+          python src/level_lab.py
