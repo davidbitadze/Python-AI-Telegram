@@ -20,6 +20,7 @@ from alert_state import (
     save_state,
 )
 from config import PAIRS, TBILISI_TZ, is_within_entry_window
+from levels import compute_8d_structural_levels
 from market_calendar import check_market_holidays, is_weekend
 from market_data import RateLimitError, fetch_candles
 from notifier import send_telegram_message
@@ -134,6 +135,22 @@ def format_8d_level_line(candidate: dict) -> str:
       f"8D 3H Level ({s8.get('role')}): <b>{s8.get('level')}</b> "
       f"({tag} | imp={s8.get('impulse_atr')} ATR | dist={s8.get('dist_30m_atr')}x30M_ATR)\n"
   )
+
+
+def format_8d_levels_monitor(structural_8d: dict) -> str:
+  """დროებითი ლოგ-მონიტორინგი 8-დღიანი 3H სტრუქტურული ნიშნულების სანახავად."""
+  levels = (structural_8d or {}).get("levels") or []
+  if not levels:
+    return "none"
+  parts = []
+  for item in levels:
+    role = item.get("role", "?")
+    lvl = item.get("level")
+    tag = "F" if item.get("is_flip") else "S"
+    dist = item.get("dist_30m_atr")
+    dist_str = f"@{dist}atr" if dist is not None else ""
+    parts.append(f"{role}:{lvl}({tag}{dist_str})")
+  return ", ".join(parts)
 
 
 def format_zone_line(candidate: dict) -> str:
@@ -328,6 +345,7 @@ def main() -> None:
       continue
 
     scanned_count += 1
+    structural_8d = compute_8d_structural_levels(candles_30m, candles_3h)
     candidate = detect_5m_candidate(
         candles_5m=candles_5m,
         candles_30m=candles_30m,
@@ -340,6 +358,7 @@ def main() -> None:
         f"[{pair}] bars=(5m:{len(candles_5m)}, 30m:{len(candles_30m)}, 3h:{len(candles_3h)}) "
         f"| 30M_bias={bias_30m} | 3H_aligned={aligned_3h}"
     )
+    print(f"[{pair}] 8D_3H levels: {format_8d_levels_monitor(structural_8d)}")
 
     if not candidate:
       if ARCH_MIN_AVG_MULT > 3.0:
