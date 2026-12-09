@@ -19,6 +19,7 @@ from alert_state import (
     record_sent_zone,
     save_state,
 )
+from chart_snapshot import build_candidate_chart_png
 from config import PAIRS, TBILISI_TZ, is_within_entry_window
 from levels import compute_8d_structural_levels
 from market_calendar import check_market_holidays, is_weekend
@@ -463,6 +464,8 @@ def main() -> None:
         "pair": pair,
         "bias_30m": bias_30m,
         "candidate": candidate,
+        "candles_30m": candles_30m,
+        "candles_5m": candles_5m,
         "alert_key": alert_key,
         "daily_key": daily_key,
         "cooldown_key": cooldown_key,
@@ -510,12 +513,22 @@ def main() -> None:
     m30 = candidate["matrix_30m"]
     last_dt = candidate["last_candle"]["datetime"]
 
+    chart_png = build_candidate_chart_png(
+        pair=pair,
+        candidate=candidate,
+        candles_30m=item.get("candles_30m") or [],
+        candles_5m=item.get("candles_5m") or [],
+    )
+    if chart_png:
+      print(f"[{pair}] Chart snapshot attached ({len(chart_png)} bytes).")
+
     ai_evals_used += 1
     try:
       evaluation = evaluate_candidate(
           pair=pair,
           candidate=candidate,
           tbilisi_now_str=now_tbilisi.strftime("%Y-%m-%d %H:%M"),
+          chart_png=chart_png,
       )
     except Exception as exc:
       err_str = str(exc)
