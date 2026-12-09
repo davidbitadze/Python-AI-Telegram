@@ -353,13 +353,13 @@ def _cluster_structural_pivots(
 
 def _score_structural_level(z: dict, role: str) -> float:
   """
-  აფასებს 8-დღიანი 3H სტრუქტურული ნიშნულის ხარისხს:
+  აფასებს სტრუქტურული ნიშნულის ხარისხს:
   - მკვეთრი ასხლეტა (max_impulse_atr),
-  - შუა დონისთვის (MID) Support<->Resistance Flip-ის ბონუსი,
+  - შუა დონისთვის (MID / STRUCT) Support<->Resistance Flip-ის ბონუსი,
   - სხეულით გადაკვეთების (crosses_3h) ჯარიმა.
   """
   score = z["max_impulse_atr"] * 2.2 + min(z["touches_3h"], 4) * 1.1
-  if role == "MID" and z["is_flip"]:
+  if role in ("MID", "STRUCT") and z["is_flip"]:
     score += 3.5
   elif z["is_flip"]:
     score += 1.0
@@ -372,34 +372,36 @@ def compute_8d_structural_levels(
     candles_3h: list[dict] | None,
 ) -> dict:
   """
-  აბრუნებს ბოლო ~8 სავაჭრო დღის (~64 ცალი 3H სანთელი) სამ მთავარ სტრუქტურულ
-  ნიშნულს (TOP / MID / BOT) და ფასთან უახლოეს ნიშნულს.
+  აბრუნებს ბოლო ~8-12 სავაჭრო დღის (96-მდე 3H სანთელი) ძირითად სტრუქტურულ
+  ნიშნულებს (TOP / MID / BOT), გაფართოებულ სტრუქტურულ პულს (`structural_pool`)
+  და ფასთან უახლოეს ნიშნულს.
   """
   if not candles_3h or len(candles_3h) < 16 or not candles_30m:
-    return {"levels": [], "nearest": None}
+    return {"levels": [], "structural_pool": [], "nearest": None}
 
-  macro_3h = candles_3h[-min(len(candles_3h), 64) :]
-  avg_rng_3h = _avg_range(macro_3h, lookback=24)
+  extended_3h = candles_3h[-min(len(candles_3h), 96) :]
+  recent_64_3h = candles_3h[-min(len(candles_3h), 64) :]
+  avg_rng_3h = _avg_range(recent_64_3h, lookback=24)
   avg_rng_30m = _avg_range(candles_30m[-120:], lookback=40)
   if avg_rng_3h <= 0 or avg_rng_30m <= 0:
-    return {"levels": [], "nearest": None}
+    return {"levels": [], "structural_pool": [], "nearest": None}
 
   last_close = float(candles_30m[-1]["close"])
-  pivots = _extract_3h_pivots(macro_3h, avg_rng_3h)
+  pivots = _extract_3h_pivots(extended_3h, avg_rng_3h)
   zones = _cluster_structural_pivots(
       pivots,
       merge_tol=avg_rng_3h * 0.55,
       half_width=avg_rng_30m * 0.35,
   )
 
-  abs_hi = max(float(c["high"]) for c in macro_3h)
-  abs_lo = min(float(c["low"]) for c in macro_3h)
+  abs_hi = max(float(c["high"]) for c in recent_64_3h)
+  abs_lo = min(float(c["low"]) for c in recent_64_3h)
   span = max(abs_hi - abs_lo, avg_rng_3h)
 
   clean_zones: list[dict] = []
   for z in zones:
     touches_3h, crosses_3h = _measure_zone_chew(
-        macro_3h, z["low"], z["high"], start_idx=z["first_idx"]
+        recent_64_3h, z["low"], z["high"], start_idx=0
     )
     if crosses_3h > 2:
       continue
@@ -418,6 +420,7 @@ def compute_8d_structural_levels(
   mid_pool = [z for z in clean_zones if 0.30 <= z["pos"] <= 0.70]
 
   selected: list[dict] = []
+  selected_levels: list[float] = []
   for role, label, pool in (
       ("TOP", "ზედა (TOP)", top_pool),
       ("MID", "შუა (MID)", mid_pool),
@@ -437,14 +440,52 @@ def compute_8d_structural_levels(
         "score": _score_structural_level(best, role),
         "dist_30m_atr": best["dist_30m_atr"],
     })
+    selected_levels.append(best["center"])
+
+  # დამატებითი სუფთა სტრუქტურული დონეები (შუალედური/ისტორიული "თაროები"),
+  # რათა ფილტრმა არ დაკარგოს რეალური სტრუქტურული დონეები AI-მდე.
+  extra_candidates: list[dict] = []
+  min_distinct_gap = max(avg_rng_30m * 1.15, avg_rng_3h * 0.65)
+  for z in sorted(
+      clean_zones,
+      key=lambda item: _score_structural_level(item, "STRUCT"),
+      reverse=True,
+  ):
+    if z["max_impulse_atr"] < 1.5 and z["touches_3h"] < 2:
+      continue
+    if any(abs(z["center"] - lvl) < min_distinct_gap for lvl in selected_levels):
+      continue
+    extra_candidates.append({
+        "role": "STRUCT",
+        "label": "სტრუქტურული (STRUCT)",
+        "level": z["center"],
+        "pos": z["pos"],
+        "is_flip": z["is_flip"],
+        "impulse_atr": z["max_impulse_atr"],
+        "crosses_3h": z["crosses_3h"],
+        "score": _score_structural_level(z, "STRUCT"),
+        "dist_30m_atr": z["dist_30m_atr"],
+    })
+    selected_levels.append(z["center"])
+    if len(extra_candidates) >= 3:
+      break
+
+  structural_pool = sorted(
+      selected + extra_candidates,
+      key=lambda item: item["score"],
+      reverse=True,
+  )[:5]
 
   nearest = (
-      min(selected, key=lambda item: item["dist_30m_atr"]) if selected else None
+      min(structural_pool, key=lambda item: item["dist_30m_atr"])
+      if structural_pool
+      else None
   )
   return {
       "macro_low": round(abs_lo, 5),
       "macro_high": round(abs_hi, 5),
       "levels": selected,
+      "structural_pool": structural_pool,
       "nearest": nearest,
   }
 
@@ -475,14 +516,14 @@ def _find_mid_pivot_zones(
   results: list[dict] = []
   for z in mid_candidates:
     pos = (z["center"] - r_lo) / r_span
-    if not (0.38 <= pos <= 0.62):
+    if not (0.35 <= pos <= 0.72):
       continue
 
     htf_match = any(
         abs(s["price"] - z["center"]) <= avg_rng_30m * 1.3
         for s in all_htf_swings
     )
-    if z.get("span_bars", 0) < 40 and not htf_match:
+    if z.get("span_bars", 0) < 36 and not htf_match:
       continue
 
     touches, crosses = _measure_zone_chew(
@@ -579,7 +620,7 @@ def detect_active_levels(
   sh_30m, sl_30m = _find_swings(recent_30m, left=3, right=3)
   sh_3h, sl_3h = ([], [])
   if candles_3h and len(candles_3h) >= 10:
-    sh_3h, sl_3h = _find_swings(candles_3h[-48:], left=2, right=2)
+    sh_3h, sl_3h = _find_swings(candles_3h[-64:], left=2, right=2)
 
   active_zones: list[dict] = []
 
