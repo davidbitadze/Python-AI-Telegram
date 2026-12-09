@@ -27,6 +27,7 @@ OUTPUT LANGUAGE: setup_summary and risk_and_caution must be written in correct, 
 OUTPUT LENGTH: setup_summary = 1-2 short sentences, max 30 words. risk_and_caution = 1 short sentence, max 22 words. No filler; repeat numbers only when meaningful.
 
 INDEPENDENT EVALUATION RULES (CRITICAL):
+- If a chart image (30M context + 5M window) is attached, inspect price location relative to CAND_LVL and structural lines, wave structure, and visual noise; if the chart contradicts or weakens the numeric passport, lower the score and reflect it in `risk_and_caution`.
 - Do NOT blindly trust bias_30m_label="RANGE". Inspect the compressed MTF wave data (`mtf`): `m30_week`, `m30_2d`, `m30_1d` (direction UP/DOWN/FLAT and `move_x_atr`), `m3h_macro`, `contra_30m_wave`, and `htf_conflict`.
 - COUNTER-TREND & BACKGROUND CONFLICT RULE: If `contra_30m_wave=true` (e.g., LONG inside a falling 30M wave or SHORT inside a rising 30M wave) OR `htf_conflict=true` (30M wave opposes 3H macro trend), you MUST treat this as a dangerous counter-trend / conflicting setup: score it 1-4 (notify=false) and explicitly state in `risk_and_caution` that it is counter-trend / higher timeframes conflict (კონტრტრენდი / ფონები არ ემთხვევა).
 - 5M is the working timeframe: Double Bottom (LONG) / Double Top (SHORT).
@@ -127,7 +128,12 @@ def _build_model_chain() -> list[str]:
   return chain
 
 
-def evaluate_candidate(pair: str, candidate: dict, tbilisi_now_str: str) -> dict:
+def evaluate_candidate(
+    pair: str,
+    candidate: dict,
+    tbilisi_now_str: str,
+    chart_png: bytes | None = None,
+) -> dict:
   api_key = os.environ.get("GEMINI_API_KEY")
   if not api_key:
     raise RuntimeError("GEMINI_API_KEY არ არის დაყენებული გარემოში.")
@@ -146,7 +152,7 @@ def evaluate_candidate(pair: str, candidate: dict, tbilisi_now_str: str) -> dict
     max_retries = 2
     for attempt in range(max_retries + 1):
       try:
-        response = _generate(client, model_name, prompt)
+        response = _generate(client, model_name, prompt, chart_png=chart_png)
         if not response.text:
           raise ValueError(f"მოდელმა ({model_name}) ცარიელი პასუხი დააბრუნა.")
         data = json.loads(response.text)
@@ -174,10 +180,21 @@ def evaluate_candidate(pair: str, candidate: dict, tbilisi_now_str: str) -> dict
   raise last_exc
 
 
-def _generate(client, model_name: str, prompt: str):
+def _generate(
+    client,
+    model_name: str,
+    prompt: str,
+    chart_png: bytes | None = None,
+):
+  contents: Any = prompt
+  if chart_png:
+    contents = [
+        prompt,
+        types.Part.from_bytes(data=chart_png, mime_type="image/png"),
+    ]
   return client.models.generate_content(
       model=model_name,
-      contents=prompt,
+      contents=contents,
       config=types.GenerateContentConfig(
           system_instruction=SYSTEM_PROMPT,
           response_mime_type="application/json",
