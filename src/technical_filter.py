@@ -279,16 +279,18 @@ def _match_8d_structural_level(
     avg_rng_5m: float,
 ) -> dict | None:
   """
-  პოულობს მიმართულების შესაბამის 8-დღიან 3H სტრუქტურულ ნიშნულს (TOP / MID / BOT):
-  - LONG-ისთვის დასაშვებია BOT ან MID ნიშნული,
-  - SHORT-ისთვის დასაშვებია TOP ან MID ნიშნული.
+  პოულობს მიმართულების შესაბამის სტრუქტურულ ნიშნულს (TOP / MID / BOT / STRUCT):
+  - LONG-ისთვის დასაშვებია BOT, MID ან STRUCT ნიშნული,
+  - SHORT-ისთვის დასაშვებია TOP, MID ან STRUCT ნიშნული.
   """
-  levels = structural_8d.get("levels") or []
+  levels = structural_8d.get("structural_pool") or structural_8d.get("levels") or []
   if not levels:
     return None
 
-  allowed_roles = {"BOT", "MID"} if direction == "LONG" else {"TOP", "MID"}
-  pad = max(avg_rng_30m * 0.90, avg_rng_5m * 3.0)
+  allowed_roles = (
+      {"BOT", "MID", "STRUCT"} if direction == "LONG" else {"TOP", "MID", "STRUCT"}
+  )
+  pad = max(avg_rng_30m * 1.05, avg_rng_5m * 3.5)
 
   best_match: dict | None = None
   best_dist = float("inf")
@@ -310,13 +312,13 @@ def _match_active_zone(
     level: float,
     avg_rng: float,
 ) -> dict | None:
-  """პოულობს მიმართულების შესაბამის აქტიურ 30M ზონას, რომელთანაც პატერნის დონე დგას."""
+  """პოულობს მიმართულების შესაბამის აქტიურ 30M/3H ზონას, რომელთანაც პატერნის დონე დგას."""
   for z in active_zones:
     if z.get("direction") != direction:
       continue
     z_low = float(z["zone_low"])
     z_high = float(z["zone_high"])
-    pad = max((z_high - z_low) * 0.6, avg_rng * 2.0)
+    pad = max((z_high - z_low) * 0.75, avg_rng * 2.2)
     if (z_low - pad) <= level <= (z_high + pad):
       return z
   return None
@@ -338,8 +340,8 @@ def _detect_at(
     allowed_directions: set[str] | None = None,
 ) -> dict | None:
   """
-  5M ეტაპი: იყენებს trend_detector-ის MTF კონტექსტს, 8-დღიან 3H სტრუქტურულ ნიშნულებს
-  და patterns.py-ის Double Bottom / Double Top ძებნას.
+  5M ეტაპი: იყენებს trend_detector-ის MTF კონტექსტს, გაფართოებულ სტრუქტურულ
+  ნიშნულებს/აქტიურ ზონებს და patterns.py-ის Double Bottom / Double Top ძებნას.
   """
   recent_5m = filter_last_hours(candles_5m, hours=max_age_hours)
   if not aligned_3h or len(recent_5m) < max(20, min_pattern_candles + 2):
@@ -413,15 +415,33 @@ def _detect_at(
         avg_rng_30m=avg_rng_30m,
         avg_rng_5m=avg_rng,
     )
-    if matched_8d is None:
-      continue
-
     matched_zone = _match_active_zone(
         active_zones=active_zones,
         direction=direction,
         level=float(pat["level"]),
         avg_rng=avg_rng,
     )
+
+    if matched_8d is None and matched_zone is None:
+      continue
+
+    if matched_8d is None and matched_zone is not None:
+      matched_8d = {
+          "role": "STRUCT",
+          "label": f"აქტიური ზონა ({matched_zone.get('source_tf', '30M')})",
+          "level": float(matched_zone["level"]),
+          "pos": (matched_zone.get("meta") or {}).get("pos_in_range", 0.5),
+          "is_flip": matched_zone.get("setup_type") == "MID_PIVOT_RETEST",
+          "impulse_atr": 0.0,
+          "crosses_3h": matched_zone.get("body_crosses", 0),
+          "score": 0.0,
+          "dist_30m_atr": round(
+              abs(float(last["close"]) - float(matched_zone["level"]))
+              / max(avg_rng_30m, 1e-9),
+              2,
+          ),
+      }
+
     if USE_LEVEL_ZONES and matched_zone is None:
       matched_zone = {
           "level": matched_8d["level"],
