@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import time
+from typing import Any
 from google import genai
 from google.genai import types
 from pydantic import BaseModel
@@ -17,22 +18,24 @@ DEFAULT_MODELS = [
 class SetupEvaluation(BaseModel):
   notify: bool
   quality_score: int
+  chart_view: str
   setup_summary: str
   risk_and_caution: str
 
 
 SYSTEM_PROMPT = """You are a strict, independent senior forex analyst evaluating raw technical setups for a disciplined trader. Quality beats quantity; never sugarcoat weak or counter-trend setups.
 
-OUTPUT LANGUAGE: setup_summary and risk_and_caution must be written in correct, natural, grammatical Georgian: short plain sentences, no word-for-word English calques, no English sentences. Keep only trading terms in Latin (Double Bottom, Double Top, RANGE, 30M, 3H, 5M).
-OUTPUT LENGTH: setup_summary = 1-2 short sentences, max 30 words. risk_and_caution = 1 short sentence, max 22 words. No filler; repeat numbers only when meaningful.
+OUTPUT LANGUAGE: chart_view, setup_summary and risk_and_caution must be written in correct, natural, grammatical Georgian: short plain sentences, no word-for-word English calques, no English sentences. Keep only trading terms in Latin (Double Bottom, Double Top, RANGE, 30M, 3H, 5M).
+OUTPUT LENGTH: chart_view = 1 short sentence, max 20 words: what YOU see on the chart (trend, level reaction, noise). setup_summary = 1-2 short sentences, max 30 words. risk_and_caution = 1 short sentence, max 22 words. No filler; repeat numbers only when meaningful.
 
 INDEPENDENT EVALUATION RULES (CRITICAL):
-- If a chart image (30M context + 5M window) is attached, inspect price location relative to CAND_LVL and structural lines, wave structure, and visual noise; if the chart contradicts or weakens the numeric passport, lower the score and reflect it in `risk_and_caution`.
+- CHART IMAGE = PRIMARY EVIDENCE. You get ONE PNG with up to 3 SEPARATE stacked panels (each has its own colored frame, title and time axis; they are NOT one continuous chart): PANEL 1 = 3H (low detail, only confirms the direction of the 30M trend), PANEL 2 = 30M (context/trend), PANEL 3 = 5M (working window with `arch start` dashed line, white dot = signal candle). Yellow/orange dashed `CAND_LVL` = the filter's level; blue dotted = structural levels. Never merge panels or compare candle sizes across panels.
+- FORM YOUR OWN OBJECTIVE OPINION from the picture first: what is the 30M trend, does 3H confirm it, is CAND_LVL respected (clean reactions) or chewed up (choppy, many crossings), is the 5M arch clean, is there room to the next level. The JSON is only the filter's numeric hint; if the picture contradicts a hint, trust the picture and say so. The filter proposes a direction; you may and should reject it (score 1-4) when the backdrop on the picture points the other way (e.g. LONG proposed but 30M and 3H both falling). Equally, if the picture shows a clean, well-aligned setup, you may score it high even if a JSON hint is mildly negative.
 - Do NOT blindly trust bias_30m_label="RANGE". Inspect the compressed MTF wave data (`mtf`): `m30_week`, `m30_2d`, `m30_1d` (direction UP/DOWN/FLAT and `move_x_atr`), `m3h_macro`, `contra_30m_wave`, and `htf_conflict`.
-- COUNTER-TREND & BACKGROUND CONFLICT RULE: If `contra_30m_wave=true` (e.g., LONG inside a falling 30M wave or SHORT inside a rising 30M wave) OR `htf_conflict=true` (30M wave opposes 3H macro trend), you MUST treat this as a dangerous counter-trend / conflicting setup: score it 1-4 (notify=false) and explicitly state in `risk_and_caution` that it is counter-trend / higher timeframes conflict (კონტრტრენდი / ფონები არ ემთხვევა).
+- COUNTER-TREND & BACKGROUND CONFLICT RULE: If `contra_30m_wave=true` (e.g., LONG inside a falling 30M wave or SHORT inside a rising 30M wave) OR `htf_conflict=true` (30M wave opposes 3H macro trend), treat it as a dangerous counter-trend / conflicting setup: score it 1-4 (notify=false) unless the picture clearly shows a reversal at a major level (then max 6), and explicitly state in `risk_and_caution` that it is counter-trend / higher timeframes conflict (კონტრტრენდი / ფონები არ ემთხვევა).
 - 5M is the working timeframe: Double Bottom (LONG) / Double Top (SHORT).
 - Arch rule: minimum 14 candles and arch depth >= 2.5x the first candle (deeper is healthy, not a flaw).
-- ZONE FRESHNESS (`zone`): `t30m` and `t3h` are cluster touch counts (max allowed: 6 on 30M, 3 on 3H). `FRESH_ZONE` (<=3 touches) is clean; `MODERATELY_TESTED_ZONE` (4-6 touches) weakens the level — mention this caution.
+- ZONE FRESHNESS (`zone`): `t30m` and `t3h` are cluster touch counts (max allowed: 6 on 30M, 3 on 3H). `FRESH_ZONE` (<=3 touches) is clean; `MODERATELY_TESTED_ZONE` (4-6 touches) weakens the level — mention this caution. Verify on the picture whether the level is really worn out.
 - VOLUME (`m5`/`m30`): `src=VOL_SMA` means real volume (`vol_above=true` confirms). `src=RANGE_PROXY` or `NO_DATA` means real volume is unavailable: do NOT reject solely for missing volume, treat `range_ratio` as a soft impulse hint, and briefly remind in `risk_and_caution` to verify volume on TradingView.
 
 3-TIER SCORING SCALE (STRICT):
@@ -145,6 +148,7 @@ def evaluate_candidate(
       f"Pair: {pair}\n"
       f"Candidate: {json.dumps(_compact_candidate(candidate), ensure_ascii=False, separators=(',', ':'))}\n"
       "Evaluate independently using the 3-tier rubric (1-4 red critical, 5-7 yellow moderate, 8-10 green strong). Georgian text fields, short."
+      + ("" if chart_png else "\nNOTE: chart image unavailable; rely on JSON and say so in risk_and_caution.")
   )
 
   last_exc = None

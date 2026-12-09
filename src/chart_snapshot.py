@@ -18,32 +18,21 @@ def _draw_candles(
     bull_color: str = "#22c55e",
     bear_color: str = "#ef4444",
     wick_color: str = "#94a3b8",
+    bg: str = "#0f172a",
+    frame: str = "#334155",
 ) -> None:
   """ხატავს OHLC სანთლებს მოცემულ ღერძზე (`ax`)."""
   if not candles:
     return
 
   n = len(candles)
-  widths = []
-  for c in candles:
-    o = float(c["open"])
-    cl = float(c["close"])
-    h = float(c["high"])
-    l = float(c["low"])
-
-    is_bull = cl >= o
-    color = bull_color if is_bull else bear_color
-
-    # ჩრდილი / წვერი (wick)
-    ax.plot([0, 0], [l, h], color=wick_color, linewidth=0.75, alpha=0.85, zorder=2)
-
-  # ჯგუფური ხატვა ინდექსებით, რომ სწრაფი და სუფთა იყოს
   ax.cla()
-  ax.set_facecolor("#0f172a")
+  ax.set_facecolor(bg)
   ax.grid(True, color="#1e293b", linestyle="--", linewidth=0.5, alpha=0.7)
   ax.tick_params(colors="#cbd5e1", labelsize=8)
   for spine in ax.spines.values():
-    spine.set_color("#334155")
+    spine.set_color(frame)
+    spine.set_linewidth(1.6)
 
   body_w = 0.62 if n <= 140 else 0.55
   for idx, c in enumerate(candles):
@@ -131,21 +120,34 @@ def _draw_level_line(
   )
 
 
+def _find_idx(candles: list[dict[str, Any]], dt: str | None) -> int | None:
+  if not dt:
+    return None
+  for i, c in enumerate(candles):
+    if c.get("datetime") == dt:
+      return i
+  return None
+
+
 def build_candidate_chart_png(
     pair: str,
     candidate: dict[str, Any],
     candles_30m: list[dict[str, Any]],
     candles_5m: list[dict[str, Any]],
+    candles_3h: list[dict[str, Any]] | None = None,
     out_dir: str = "/tmp/traderslab_charts",
 ) -> bytes | None:
   """
-  ქმნის კანდიდატის ორ-პანელიან (30M კონტექსტი + 5M პატერნი) გრაფიკის PNG სურათს,
-  ინახავს დროებით ფაილში და აბრუნებს PNG ბაიტებს AI-სთვის.
+  სამპანელიანი სურათი AI-სთვის (ზემოდან ქვემოთ): 3H (მხოლოდ მიმართულების
+  დასადასტურებლად, დაბალი დეტალიზაცია) -> 30M კონტექსტი -> 5M სამუშაო ფანჯარა.
+  პანელები ერთმანეთისგან მკვეთრად გამიჯნულია (სხვადასხვა ფონი/ჩარჩო/სათაური),
+  რომ AI-მ სამი ტაიმფრეიმი ერთ ზოლად არ აღიქვას.
   """
   if not candles_5m or not candles_30m:
     return None
 
   try:
+    sub_3h = (candles_3h or [])[-40:]
     sub_30m = candles_30m[-min(len(candles_30m), 150) :]
     candles_ago = int(candidate.get("candles_ago") or 0)
     end_5m = len(candles_5m) - candles_ago if candles_ago > 0 else len(candles_5m)
@@ -158,97 +160,84 @@ def build_candidate_chart_png(
     direction = str(candidate.get("direction") or "")
     bias_30m = str(candidate.get("bias_30m") or "RANGE")
     level = float(candidate.get("level") or 0.0)
-    score_hint = candidate.get("candles_ago")
 
-    fig, (ax30, ax5) = plt.subplots(
-        2,
+    panels = []
+    if sub_3h:
+      panels.append(("3H", sub_3h, "#0b1424", "#7c3aed", 0.62))
+    panels.append(("30M", sub_30m, "#0f172a", "#0ea5e9", 1.0))
+    panels.append(("5M", sub_5m, "#101a14", "#22c55e", 1.15))
+
+    fig, axes = plt.subplots(
+        len(panels),
         1,
-        figsize=(11, 6.8),
-        dpi=130,
-        gridspec_kw={"height_ratios": [1.0, 1.15]},
+        figsize=(11, 3.1 * len(panels)),
+        dpi=100,
+        gridspec_kw={"height_ratios": [p[4] for p in panels]},
     )
+    if len(panels) == 1:
+      axes = [axes]
     fig.patch.set_facecolor("#0b1120")
     plt.subplots_adjust(
-        left=0.05, right=0.83, top=0.92, bottom=0.07, hspace=0.28
+        left=0.05, right=0.83, top=0.95, bottom=0.05, hspace=0.50
     )
 
-    _draw_candles(ax30, sub_30m)
-    ax30.set_title(
-        f"{pair} — 30M Context (bias={bias_30m}) | Candidate: {pattern} ({direction}) | ago={score_hint} bars",
-        color="#f8fafc",
-        fontsize=9.5,
-        loc="left",
-        pad=6,
-    )
+    titles = {
+        "3H": f"[PANEL 1/3] {pair} 3H — each candle = 3 hours | direction check only",
+        "30M": f"[PANEL {len(panels) - 1}/{len(panels)}] {pair} 30M — each candle = 30 min | context, bias={bias_30m}",
+        "5M": f"[PANEL {len(panels)}/{len(panels)}] {pair} 5M — each candle = 5 min | {pattern} ({direction}) working window",
+    }
 
-    _draw_candles(ax5, sub_5m)
-    sig_dt = str((candidate.get("last_candle") or {}).get("datetime") or "")
-    ax5.set_title(
-        f"{pair} — 5M Working Window | Signal candle: {sig_dt}",
-        color="#e2e8f0",
-        fontsize=9,
-        loc="left",
-        pad=6,
-    )
-
-    # სტრუქტურული 3H/8D დონეები 30M პანელზე
     s8d = candidate.get("structural_8d") or {}
-    for item in (s8d.get("levels") or [])[:4]:
-      role = str(item.get("role") or "LVL")
-      lvl_val = float(item.get("level") or 0.0)
-      if lvl_val > 0:
+    pool = s8d.get("structural_pool") or s8d.get("levels") or []
+    lz = candidate.get("level_zone") or {}
+    lvl_color = "#facc15" if direction == "LONG" else "#fb923c"
+
+    axes_by_tf = {}
+    for ax, (tf, cs, bg, frame, _) in zip(axes, panels):
+      _draw_candles(ax, cs, bg=bg, frame=frame)
+      ax.set_title(titles[tf], color="#f8fafc", fontsize=9.5, loc="left", pad=6)
+      axes_by_tf[tf] = ax
+      for item in pool[:6]:
+        lv = float(item.get("level") or 0.0)
+        if lv > 0:
+          _draw_level_line(
+              ax, lv, str(item.get("role") or "LVL"), color="#38bdf8",
+              linestyle=":", linewidth=0.9, alpha=0.75,
+          )
+      if level > 0:
         _draw_level_line(
-            ax30,
-            lvl_val,
-            role,
-            color="#38bdf8",
-            linestyle=":",
-            linewidth=0.9,
-            alpha=0.75,
+            ax, level, "CAND_LVL", color=lvl_color, linestyle="--",
+            linewidth=1.2, alpha=0.95,
         )
 
-    # კანდიდატის ძირითადი დონე ორივე გრაფიკზე
-    if level > 0:
-      lvl_color = "#facc15" if direction == "LONG" else "#fb923c"
-      _draw_level_line(
-          ax30,
-          level,
-          "CAND_LVL",
-          color=lvl_color,
-          linestyle="--",
-          linewidth=1.2,
-          alpha=0.95,
-      )
-      _draw_level_line(
-          ax5,
-          level,
-          "CAND_LVL",
-          color=lvl_color,
-          linestyle="--",
-          linewidth=1.2,
-          alpha=0.95,
-      )
+    # ზონის ზოლი 30M და 5M პანელზე
+    zl, zh = lz.get("zone_low"), lz.get("zone_high")
+    if zl is not None and zh is not None and float(zh) > float(zl):
+      for tf in ("30M", "5M"):
+        axes_by_tf[tf].axhspan(float(zl), float(zh), color="#facc15", alpha=0.08)
 
-    # სიგნალის სანთლის მონიშვნა 5M პანელზე
+    # 5M: არკის დასაწყისი + სიგნალის სანთელი
+    ax5 = axes_by_tf["5M"]
+    a_idx = _find_idx(sub_5m, candidate.get("arch_start_dt"))
+    if a_idx is not None:
+      ax5.axvline(a_idx, color="#38bdf8", linestyle="--", linewidth=1.0, alpha=0.9)
+      ax5.text(
+          a_idx, ax5.get_ylim()[1], " arch start", color="#38bdf8",
+          fontsize=7.5, va="top", ha="left",
+      )
     sig_idx = len(sub_5m) - 1
-    sig_high = float(sub_5m[sig_idx]["high"])
     ax5.scatter(
-        [sig_idx],
-        [sig_high],
-        color="#f8fafc",
-        s=22,
-        zorder=6,
+        [sig_idx], [float(sub_5m[sig_idx]["high"])], color="#f8fafc", s=22, zorder=6
     )
 
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
     safe_pair = "".join(ch for ch in pair if ch.isalnum())
     file_path = out_path / f"{safe_pair}_candidate.png"
-    fig.savefig(file_path, format="png", dpi=130)
+    fig.savefig(file_path, format="png", dpi=100)
     png_bytes = file_path.read_bytes()
     plt.close(fig)
 
-    # სურვილისამებრ შეგვიძლია დროებითი ფაილი წავშალოთ, რადგან ბაიტები უკვე გვაქვს
     try:
       if os.environ.get("KEEP_CHART_SNAPSHOT", "false").lower() != "true":
         file_path.unlink(missing_ok=True)

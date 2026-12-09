@@ -6,6 +6,8 @@ from patterns import filter_last_hours, find_double_pattern
 from trend_detector import confirm_3h_alignment, evaluate_mtf_context, infer_30m_bias
 
 ARCH_MIN_AVG_MULT = float(os.environ.get("ARCH_MIN_AVG_MULT") or 4.0)
+# სტრუქტურულ დონესთან დაშორების დასაშვები ზღვარი (30M საშუალო დიაპაზონის ჯერადი)
+LEVEL_MATCH_PAD_30M = float(os.environ.get("LEVEL_MATCH_PAD_30M") or 1.05)
 USE_LEVEL_ZONES = os.environ.get("USE_LEVEL_ZONES", "true").lower() == "true"
 
 # „ნახმარი“ დონის ზღვარი: ჯგუფური შეხებების (კლასტერების) მაქსიმუმი 30M და 3H ჭრილში.
@@ -290,7 +292,7 @@ def _match_8d_structural_level(
   allowed_roles = (
       {"BOT", "MID", "STRUCT"} if direction == "LONG" else {"TOP", "MID", "STRUCT"}
   )
-  pad = max(avg_rng_30m * 1.05, avg_rng_5m * 3.5)
+  pad = max(avg_rng_30m * LEVEL_MATCH_PAD_30M, avg_rng_5m * 3.5)
 
   best_match: dict | None = None
   best_dist = float("inf")
@@ -324,6 +326,25 @@ def _match_active_zone(
   return None
 
 
+_STAGES = {
+    "NOT_ALIGNED_OR_FEW_BARS": 0,
+    "NO_ALLOWED_DIRECTION": 1,
+    "NO_PATTERN": 2,
+    "LAST_CANDLE_COLOR": 3,
+    "NO_LEVEL_MATCH": 4,
+    "PASSED": 5,
+}
+
+
+def _note(diag: dict | None, stage: str, text: str = "") -> None:
+  """ინახავს ყველაზე შორს მიღწეულ ფილტრის ეტაპს (რატომ გაჩერდა კანდიდატი)."""
+  if diag is None:
+    return
+  if _STAGES[stage] >= _STAGES.get(diag.get("stage", ""), -1):
+    diag["stage"] = stage
+    diag["text"] = text
+
+
 def _detect_at(
     candles_5m: list[dict],
     candles_30m: list[dict],
@@ -338,6 +359,7 @@ def _detect_at(
     pre_bars: int = 4,
     max_age_hours: float = 36.0,
     allowed_directions: set[str] | None = None,
+    diag: dict | None = None,
 ) -> dict | None:
   """
   5M ეტაპი: იყენებს trend_detector-ის MTF კონტექსტს, გაფართოებულ სტრუქტურულ
@@ -345,6 +367,7 @@ def _detect_at(
   """
   recent_5m = filter_last_hours(candles_5m, hours=max_age_hours)
   if not aligned_3h or len(recent_5m) < max(20, min_pattern_candles + 2):
+    _note(diag, "NOT_ALIGNED_OR_FEW_BARS", f"aligned_3h={aligned_3h}, bars={len(recent_5m)}")
     return None
 
   mtf = evaluate_mtf_context(
@@ -356,6 +379,7 @@ def _detect_at(
       else mtf["allowed_directions"]
   )
   if not eff_allowed:
+    _note(diag, "NO_ALLOWED_DIRECTION", f"bias gating -> no direction (bias={mtf.get('bias_30m')})")
     return None
 
   eff_bias = bias_30m or mtf["bias_30m"]
@@ -390,8 +414,6 @@ def _detect_at(
     candle_color_ok = (
         (last_close > last_open) if bullish else (last_close < last_open)
     )
-    if not candle_color_ok:
-      continue
 
     pat = find_double_pattern(
         window=window,
@@ -406,6 +428,14 @@ def _detect_at(
         pre_bars=pre_bars,
     )
     if pat is None:
+      _note(diag, "NO_PATTERN", f"{direction}: Double {'Bottom' if bullish else 'Top'} ვერ მოიძებნა 5M-ზე (arch>={arch_min_avg_mult}x avg)")
+      continue
+    if not candle_color_ok:
+      _note(
+          diag,
+          "LAST_CANDLE_COLOR",
+          f"{direction}: პატერნი არის (lvl={pat['level']}), მაგრამ ბოლო 5M სანთლის ფერი საწინააღმდეგოა",
+      )
       continue
 
     matched_8d = _match_8d_structural_level(
@@ -423,6 +453,16 @@ def _detect_at(
     )
 
     if matched_8d is None and matched_zone is None:
+      pool = structural_8d.get("structural_pool") or structural_8d.get("levels") or []
+      near_txt = "no_levels"
+      if pool:
+        nearest = min(pool, key=lambda it: abs(float(it["level"]) - float(pat["level"])))
+        d_atr = abs(float(nearest["level"]) - float(pat["level"])) / max(avg_rng_30m, 1e-9)
+        near_txt = (
+            f"nearest={nearest.get('role')} {nearest['level']} dist={d_atr:.2f}x30M_ATR "
+            f"(limit {LEVEL_MATCH_PAD_30M})"
+        )
+      _note(diag, "NO_LEVEL_MATCH", f"{direction}: {pat['pattern']} lvl={pat['level']} | {near_txt}")
       continue
 
     if matched_8d is None and matched_zone is not None:
@@ -487,6 +527,7 @@ def _detect_at(
 
   if not found:
     return None
+  _note(diag, "PASSED", "")
 
   found["matrix_5m"] = evaluate_volume_matrix(
       candles_5m, lookback=200, multiplier=1.60
@@ -505,6 +546,7 @@ def detect_5m_candidate(
     lookback_candles: int = 6,
     candles_3h: list[dict] | None = None,
     arch_min_avg_mult: float | None = None,
+    diag: dict | None = None,
 ) -> dict | None:
   """
   ამოწმებს ბოლო `lookback_candles` ხუთწუთიან სანთელს (6 = 30 წუთი), რადგან
@@ -523,6 +565,7 @@ def detect_5m_candidate(
         bias_30m,
         aligned_3h,
         candles_3h=candles_3h,
+        diag=diag,
         **extra,
     )
     if found:
@@ -533,6 +576,7 @@ def detect_5m_candidate(
 
 __all__ = [
     "ARCH_MIN_AVG_MULT",
+    "LEVEL_MATCH_PAD_30M",
     "USE_LEVEL_ZONES",
     "ZONE_MAX_30M_TOUCHES",
     "ZONE_MAX_3H_TOUCHES",

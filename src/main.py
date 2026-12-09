@@ -24,7 +24,7 @@ from config import PAIRS, TBILISI_TZ, is_within_entry_window
 from levels import compute_8d_structural_levels
 from market_calendar import check_market_holidays, is_weekend
 from market_data import RateLimitError, fetch_candles
-from notifier import send_telegram_message
+from notifier import send_telegram_message, send_telegram_photo
 from technical_filter import (
     ARCH_MIN_AVG_MULT,
     _avg_range,
@@ -40,6 +40,7 @@ MAX_AI_EVALS_PER_RUN = int(os.environ.get("MAX_AI_EVALS_PER_RUN") or 4)
 # ტესტის პერიოდში ფილტრგავლილი, მაგრამ AI-ს მიერ სუსტად შეფასებული კანდიდატიც იგზავნება
 # (ნიშნით). როცა აღარ გვჭირდება, შეცვალე False-ზე.
 SEND_AI_REJECTED = True
+SEND_CHART_TO_TELEGRAM = (os.environ.get("SEND_CHART_TO_TELEGRAM") or "true").lower() == "true"
 COOLDOWN_MINUTES = 120  # იგივე წყვილი+მიმართულება არაუმეტეს 2 საათში ერთხელ
 ZONE_PROX_PIPS = 12.0  # ~10–15 პუნქტიანი ზონის დუბლირების ფილტრი
 HEALTH_ERROR_THRESHOLD = 5  # ამდენ წყვილზე მონაცემის შეცდომისას -> health alert
@@ -347,12 +348,14 @@ def main() -> None:
 
     scanned_count += 1
     structural_8d = compute_8d_structural_levels(candles_30m, candles_3h)
+    diag: dict = {}
     candidate = detect_5m_candidate(
         candles_5m=candles_5m,
         candles_30m=candles_30m,
         bias_30m=bias_30m,
         aligned_3h=aligned_3h,
         candles_3h=candles_3h,
+        diag=diag,
     )
 
     print(
@@ -377,6 +380,7 @@ def main() -> None:
               f"arch={near.get('arch_vs_avg_mult')}x avg (needs >= {ARCH_MIN_AVG_MULT}x), "
               f"candle_dt={near['last_candle']['datetime']}"
           )
+      print(f"[{pair}] FUNNEL: {diag.get('stage', '-')} | {diag.get('text', '')}")
       watch_note = check_watch_mode(candles_5m, candles_30m, bias_30m)
       if watch_note:
         print(f"[{pair}] Result: NO_CANDIDATE | {watch_note}")
@@ -466,6 +470,7 @@ def main() -> None:
         "candidate": candidate,
         "candles_30m": candles_30m,
         "candles_5m": candles_5m,
+        "candles_3h": candles_3h,
         "alert_key": alert_key,
         "daily_key": daily_key,
         "cooldown_key": cooldown_key,
@@ -518,6 +523,7 @@ def main() -> None:
         candidate=candidate,
         candles_30m=item.get("candles_30m") or [],
         candles_5m=item.get("candles_5m") or [],
+        candles_3h=item.get("candles_3h") or [],
     )
     if chart_png:
       print(f"[{pair}] Chart snapshot attached ({len(chart_png)} bytes).")
@@ -569,6 +575,7 @@ def main() -> None:
           f"TV Circle / 1M Delta: <i>გადასამოწმებელია TradingView-ზე</i>\n"
           f"{verdict}"
           f"დრო: {datetime.now(TBILISI_TZ).strftime('%H:%M')} (თბილისი)\n"
+          f"👁 გრაფიკზე: {html.escape(evaluation.get('chart_view', ''))}\n"
           f"ანალიზი: {html.escape(summary)}\n"
           f"⚠️ რისკი/შენიშვნა: {html.escape(evaluation.get('risk_and_caution', ''))}"
       )
@@ -577,6 +584,11 @@ def main() -> None:
       except Exception as exc:
         print(f"[{pair}] ERROR sending Telegram: {exc}")
         continue
+      if chart_png and SEND_CHART_TO_TELEGRAM:
+        try:
+          send_telegram_photo(chart_png)
+        except Exception as exc:
+          print(f"[{pair}] WARN chart photo not sent: {exc}")
 
       ts_iso = now_tbilisi.isoformat()
       mark_alert_sent(
