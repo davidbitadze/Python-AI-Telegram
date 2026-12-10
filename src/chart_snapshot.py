@@ -12,6 +12,13 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 
 
+def _fmt_price(y_val: float, pair: str = "") -> str:
+  """ფასის ფორმატირება წყვილის ტიპის მიხედვით (JPY -> 3 ნიშანი, სხვა -> 5)."""
+  if "JPY" in pair.upper() or y_val >= 20.0:
+    return f"{y_val:.3f}"
+  return f"{y_val:.5f}"
+
+
 def _draw_candles(
     ax: Any,
     candles: list[dict[str, Any]],
@@ -79,45 +86,122 @@ def _draw_candles(
   ax.set_xticklabels(labels, rotation=0, fontsize=7.5, color="#94a3b8")
 
 
-def _draw_level_line(
+def _draw_panel_levels(
     ax: Any,
-    y_val: float,
-    label: str,
-    color: str,
-    linestyle: str = "--",
-    linewidth: float = 1.0,
-    alpha: float = 0.85,
+    levels: list[dict[str, Any]],
+    pair: str = "",
+    min_gap_ratio: float = 0.085,
 ) -> None:
-  """ხატავს ჰორიზონტალურ დონის ხაზს და მოკლე წარწერას."""
+  """
+  ხატავს პანელის ყველა ჰორიზონტალურ დონეს და ალაგებს იარლიყებს ისე,
+  რომ ერთმანეთს და მარჯვენა Y-ღერძის ციფრებს არ გადაეფაროს.
+  """
   y_min, y_max = ax.get_ylim()
-  if not (y_min <= y_val <= y_max):
+  y_span = max(y_max - y_min, 1e-9)
+
+  visible: list[dict[str, Any]] = []
+  for item in levels:
+    y_val = float(item.get("price") or 0.0)
+    if y_min <= y_val <= y_max:
+      visible.append(item)
+      ax.axhline(
+          y=y_val,
+          color=item.get("color", "#38bdf8"),
+          linestyle=item.get("linestyle", ":"),
+          linewidth=float(item.get("linewidth", 0.9)),
+          alpha=float(item.get("alpha", 0.75)),
+          zorder=int(item.get("zorder", 4)),
+      )
+
+  if not visible:
     return
-  ax.axhline(
-      y=y_val,
-      color=color,
-      linestyle=linestyle,
-      linewidth=linewidth,
-      alpha=alpha,
-      zorder=4,
-  )
-  x_max = ax.get_xlim()[1]
-  ax.text(
-      x_max,
-      y_val,
-      f" {label} ({y_val:.5f})",
-      color=color,
-      fontsize=7.5,
-      va="center",
-      ha="left",
-      bbox=dict(
-          boxstyle="round,pad=0.18",
-          facecolor="#0f172a",
-          edgecolor=color,
-          alpha=0.85,
-          lw=0.6,
-      ),
-      zorder=5,
-  )
+
+  # ვალაგებთ ქვემოდან ზემოთ ფასის მიხედვით
+  sorted_items = sorted(visible, key=lambda d: float(d["price"]))
+  min_gap = y_span * min_gap_ratio
+  top_limit = y_max - min_gap * 0.45
+  bot_limit = y_min + min_gap * 0.45
+
+  # თუ ძალიან ბევრი დონეა ერთ პანელში, ვამცირებთ ბიჯს, რომ ჩარჩოში ჩაეტიოს
+  if len(sorted_items) > 1:
+    max_possible_gap = (top_limit - bot_limit) / (len(sorted_items) - 1)
+    min_gap = min(min_gap, max(max_possible_gap, y_span * 0.035))
+
+  adjusted_y: list[float] = []
+  for item in sorted_items:
+    target_y = float(item["price"])
+    if not adjusted_y:
+      adj_y = max(target_y, bot_limit)
+    else:
+      adj_y = max(target_y, adjusted_y[-1] + min_gap)
+    adj_y = min(adj_y, top_limit)
+    adjusted_y.append(adj_y)
+
+  # უკუღმა გავლა, თუ ზედა ზღვართან მიბჯენის გამო ქვედა იარლიყები შეიკუმშა
+  for idx in range(len(adjusted_y) - 2, -1, -1):
+    next_y = adjusted_y[idx + 1]
+    if adjusted_y[idx] > next_y - min_gap:
+      adjusted_y[idx] = max(bot_limit, next_y - min_gap)
+
+  x_min, x_max = ax.get_xlim()
+  x_span = max(x_max - x_min, 1.0)
+  # ვტოვებთ ადგილს მარჯვენა Y-ღერძის რიცხვებისთვის, რომ იარლიყმა არ დაფაროს
+  x_anchor = x_max
+  x_label = x_max + x_span * 0.085
+
+  for item, label_y in zip(sorted_items, adjusted_y):
+    real_y = float(item["price"])
+    color = str(item.get("color", "#38bdf8"))
+    raw_label = str(item.get("label") or "LVL")
+    zorder = int(item.get("zorder", 5)) + 1
+    text = f"{raw_label} ({_fmt_price(real_y, pair)})"
+
+    bbox_style = dict(
+        boxstyle="round,pad=0.18",
+        facecolor="#0f172a",
+        edgecolor=color,
+        alpha=0.92,
+        lw=0.75 if item.get("is_primary") else 0.6,
+    )
+
+    # თუ იარლიყი რეალური ხაზისგან გადაიწია, ვაჩვენებთ დამაკავშირებელ ხაზს
+    if abs(label_y - real_y) > (y_span * 0.012):
+      ax.annotate(
+          text,
+          xy=(x_anchor, real_y),
+          xytext=(x_label, label_y),
+          textcoords="data",
+          ha="left",
+          va="center",
+          fontsize=7.2,
+          fontweight="bold" if item.get("is_primary") else "normal",
+          color=color,
+          bbox=bbox_style,
+          arrowprops=dict(
+              arrowstyle="-",
+              color=color,
+              lw=0.7,
+              alpha=0.8,
+              shrinkA=0,
+              shrinkB=0,
+          ),
+          zorder=zorder,
+          clip_on=False,
+      )
+    else:
+      ax.text(
+          x_label,
+          label_y,
+          text,
+          color=color,
+          fontsize=7.2,
+          fontweight="bold" if item.get("is_primary") else "normal",
+          va="center",
+          ha="left",
+          bbox=bbox_style,
+          zorder=zorder,
+          clip_on=False,
+      )
 
 
 def _find_idx(candles: list[dict[str, Any]], dt: str | None) -> int | None:
@@ -170,7 +254,7 @@ def build_candidate_chart_png(
     fig, axes = plt.subplots(
         len(panels),
         1,
-        figsize=(11, 3.1 * len(panels)),
+        figsize=(11.4, 3.1 * len(panels)),
         dpi=100,
         gridspec_kw={"height_ratios": [p[4] for p in panels]},
     )
@@ -178,7 +262,7 @@ def build_candidate_chart_png(
       axes = [axes]
     fig.patch.set_facecolor("#0b1120")
     plt.subplots_adjust(
-        left=0.05, right=0.83, top=0.95, bottom=0.05, hspace=0.50
+        left=0.04, right=0.80, top=0.95, bottom=0.05, hspace=0.50
     )
 
     titles = {
@@ -192,23 +276,46 @@ def build_candidate_chart_png(
     lz = candidate.get("level_zone") or {}
     lvl_color = "#facc15" if direction == "LONG" else "#fb923c"
 
+    gap_ratio_by_tf = {"3H": 0.135, "30M": 0.088, "5M": 0.078}
+
     axes_by_tf = {}
     for ax, (tf, cs, bg, frame, _) in zip(axes, panels):
       _draw_candles(ax, cs, bg=bg, frame=frame)
       ax.set_title(titles[tf], color="#f8fafc", fontsize=9.5, loc="left", pad=6)
       axes_by_tf[tf] = ax
+
+      panel_levels: list[dict[str, Any]] = []
       for item in pool[:6]:
         lv = float(item.get("level") or 0.0)
         if lv > 0:
-          _draw_level_line(
-              ax, lv, str(item.get("role") or "LVL"), color="#38bdf8",
-              linestyle=":", linewidth=0.9, alpha=0.75,
-          )
+          panel_levels.append({
+              "price": lv,
+              "label": str(item.get("role") or "LVL"),
+              "color": "#38bdf8",
+              "linestyle": ":",
+              "linewidth": 0.9,
+              "alpha": 0.75,
+              "zorder": 4,
+              "is_primary": False,
+          })
       if level > 0:
-        _draw_level_line(
-            ax, level, "CAND_LVL", color=lvl_color, linestyle="--",
-            linewidth=1.2, alpha=0.95,
-        )
+        panel_levels.append({
+            "price": level,
+            "label": "CAND_LVL",
+            "color": lvl_color,
+            "linestyle": "--",
+            "linewidth": 1.25,
+            "alpha": 0.95,
+            "zorder": 6,
+            "is_primary": True,
+        })
+
+      _draw_panel_levels(
+          ax,
+          panel_levels,
+          pair=pair,
+          min_gap_ratio=gap_ratio_by_tf.get(tf, 0.085),
+      )
 
     # ზონის ზოლი 30M და 5M პანელზე
     zl, zh = lz.get("zone_low"), lz.get("zone_high")
