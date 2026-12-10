@@ -41,7 +41,8 @@ def _draw_candles(
     spine.set_color(frame)
     spine.set_linewidth(1.6)
 
-  body_w = 0.62 if n <= 140 else 0.55
+  # მეტი სანთლისას სვეტის სიგანეს ვაბალანსებთ, რომ გრაფიკი არ გადაიტვირთოს
+  body_w = 0.62 if n <= 140 else (0.55 if n <= 220 else 0.44)
   for idx, c in enumerate(candles):
     o = float(c["open"])
     cl = float(c["close"])
@@ -74,7 +75,7 @@ def _draw_candles(
   ax.yaxis.tick_right()
 
   # X ღერძზე რამდენიმე დროის ნიშნული
-  step = max(1, n // 6)
+  step = max(1, n // 8)
   tick_idxs = list(range(0, n, step))
   if tick_idxs and tick_idxs[-1] != n - 1:
     tick_idxs.append(n - 1)
@@ -222,8 +223,8 @@ def build_candidate_chart_png(
     out_dir: str = "/tmp/traderslab_charts",
 ) -> bytes | None:
   """
-  სამპანელიანი სურათი AI-სთვის (ზემოდან ქვემოთ): 3H (მხოლოდ მიმართულების
-  დასადასტურებლად, დაბალი დეტალიზაცია) -> 30M კონტექსტი -> 5M სამუშაო ფანჯარა.
+  სამპანელიანი სურათი AI-სთვის (ზემოდან ქვემოთ): 3H (ფართო ტრენდი და სტრუქტურა)
+  -> 30M კონტექსტი (~6 დღემდე) -> 5M სამუშაო ფანჯარა.
   პანელები ერთმანეთისგან მკვეთრად გამიჯნულია (სხვადასხვა ფონი/ჩარჩო/სათაური),
   რომ AI-მ სამი ტაიმფრეიმი ერთ ზოლად არ აღიქვას.
   """
@@ -231,8 +232,9 @@ def build_candidate_chart_png(
     return None
 
   try:
-    sub_3h = (candles_3h or [])[-40:]
-    sub_30m = candles_30m[-min(len(candles_30m), 150) :]
+    # 3H 3-ჯერ მეტი (40 -> 120 სანთელი), 30M 2-ჯერ მეტი (150 -> 300 სანთელი)
+    sub_3h = (candles_3h or [])[-120:]
+    sub_30m = candles_30m[-min(len(candles_30m), 300) :]
     candles_ago = int(candidate.get("candles_ago") or 0)
     end_5m = len(candles_5m) - candles_ago if candles_ago > 0 else len(candles_5m)
     end_5m = max(20, min(end_5m, len(candles_5m)))
@@ -266,8 +268,8 @@ def build_candidate_chart_png(
     )
 
     titles = {
-        "3H": f"[PANEL 1/3] {pair} 3H — each candle = 3 hours | direction check only",
-        "30M": f"[PANEL {len(panels) - 1}/{len(panels)}] {pair} 30M — each candle = 30 min | context, bias={bias_30m}",
+        "3H": f"[PANEL 1/3] {pair} 3H — each candle = 3 hours (up to ~15d) | trend & structure check",
+        "30M": f"[PANEL {len(panels) - 1}/{len(panels)}] {pair} 30M — each candle = 30 min (up to ~6d) | context, bias={bias_30m}",
         "5M": f"[PANEL {len(panels)}/{len(panels)}] {pair} 5M — each candle = 5 min | {pattern} ({direction}) working window",
     }
 
