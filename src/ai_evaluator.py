@@ -87,6 +87,8 @@ def _compact_candidate(c: dict) -> dict:
   return {
       "pattern": c.get("pattern"),
       "dir": c.get("direction"),
+      "early_impulse": c.get("early_impulse_closeback"),
+      "impulse_ratio": c.get("impulse_ratio"),
       "bias_30m": c.get("bias_30m"),
       "level": c.get("level"),
       "candles_ago": c.get("candles_ago"),
@@ -94,8 +96,6 @@ def _compact_candidate(c: dict) -> dict:
       "arch_candles": c.get("pattern_candles"),
       "arch_x_first": c.get("arch_vs_first_mult"),
       "arch_x_avg": c.get("arch_vs_avg_mult"),
-      "early_impulse": c.get("early_impulse_closeback"),
-      "impulse_ratio": c.get("impulse_ratio"),
       "zone": {
           "status": z.get("zone_status"),
           "t30m": z.get("touches_30m"),
