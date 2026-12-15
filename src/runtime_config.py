@@ -1,7 +1,6 @@
 import json
 import os
 from pathlib import Path
-import urllib.parse
 import urllib.request
 
 RUNTIME_FILE = Path("state/runtime_config.json")
@@ -9,7 +8,11 @@ DEFAULT_MIN_SCORE = int(os.environ.get("MIN_NOTIFY_SCORE") or 0)
 
 
 def load_runtime_config() -> dict:
-  cfg = {"min_score": DEFAULT_MIN_SCORE, "update_offset": 0}
+  cfg = {
+      "min_score": DEFAULT_MIN_SCORE,
+      "update_offset": 0,
+      "last_processed_update_id": 0,
+  }
   if RUNTIME_FILE.exists():
     try:
       data = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
@@ -19,6 +22,9 @@ def load_runtime_config() -> dict:
       pass
   cfg["min_score"] = max(0, min(10, int(cfg.get("min_score") or 0)))
   cfg["update_offset"] = int(cfg.get("update_offset") or 0)
+  cfg["last_processed_update_id"] = int(
+      cfg.get("last_processed_update_id") or 0
+  )
   return cfg
 
 
@@ -27,16 +33,6 @@ def save_runtime_config(cfg: dict) -> None:
   RUNTIME_FILE.write_text(
       json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8"
   )
-
-
-def _send_reply(token: str, chat_id: str, text: str) -> None:
-  url = f"https://api.telegram.org/bot{token}/sendMessage"
-  payload = json.dumps({"chat_id": chat_id, "text": text}).encode("utf-8")
-  req = urllib.request.Request(
-      url, data=payload, headers={"Content-Type": "application/json"}
-  )
-  with urllib.request.urlopen(req, timeout=10) as resp:
-    resp.read()
 
 
 def sync_telegram_score_filter() -> int:
@@ -69,6 +65,9 @@ def sync_telegram_score_filter() -> int:
     if upd_id >= max_update_id:
       max_update_id = upd_id + 1
 
+    if upd_id <= cfg["last_processed_update_id"]:
+      continue
+
     msg = upd.get("message") or {}
     chat = msg.get("chat") or {}
     if str(chat.get("id", "")) != allowed_chat_id:
@@ -82,19 +81,13 @@ def sync_telegram_score_filter() -> int:
       val = int(text)
       if 0 <= val <= 10:
         cfg["min_score"] = val
+        cfg["last_processed_update_id"] = upd_id
         changed = True
-        label = "ყველა (0+)" if val == 0 else f"{val}+ ქულა"
-        try:
-          _send_reply(token, allowed_chat_id, f"✅ ფილტრი განახლდა: {label}")
-        except Exception:
-          pass
+        print(f"[INFO] Updated min_score={val} from Telegram update {upd_id}")
     elif text.lower() in {"status", "სტატუსი"}:
-      val = cfg["min_score"]
-      label = "ყველა (0+)" if val == 0 else f"{val}+ ქულა"
-      try:
-        _send_reply(token, allowed_chat_id, f"ℹ️ აქტიური ფილტრი: {label}")
-      except Exception:
-        pass
+      cfg["last_processed_update_id"] = upd_id
+      changed = True
+      print(f"[INFO] Status requested at min_score={cfg['min_score']}")
 
   if max_update_id > offset:
     cfg["update_offset"] = max_update_id
