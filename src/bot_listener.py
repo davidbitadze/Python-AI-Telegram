@@ -78,15 +78,15 @@ def poll_once() -> int:
         cfg["last_replied_update_id"] = upd_id
         last_replied_id = upd_id
         changed = True
-        if val != prev_val:
-          try:
-            _send_telegram_text(
-                token,
-                allowed_chat_id,
-                f"✅ ფილტრი განახლდა: {_format_score_label(val)}",
-            )
-          except Exception as exc:
-            print(f"[WARN] Could not send reply: {exc}")
+        reply_txt = (
+            f"✅ ფილტრი განახლდა: {_format_score_label(val)}"
+            if val != prev_val
+            else f"ℹ️ ფილტრი უკვე არის: {_format_score_label(val)}"
+        )
+        try:
+          _send_telegram_text(token, allowed_chat_id, reply_txt)
+        except Exception as exc:
+          print(f"[WARN] Could not send reply: {exc}")
     elif text.lower() in {"status", "სტატუსი"}:
       val = int(cfg["min_score"])
       cfg["last_replied_update_id"] = upd_id
