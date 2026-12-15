@@ -2,8 +2,12 @@ name: Telegram Bot Listener
 
 on:
   schedule:
-    - cron: "* * * * *"
+    - cron: "*/2 * * * *"
   workflow_dispatch:
+
+concurrency:
+  group: telegram-bot-listener
+  cancel-in-progress: true
 
 permissions:
   contents: write
@@ -11,6 +15,7 @@ permissions:
 jobs:
   listen:
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -24,14 +29,15 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          BOT_LISTENER_CYCLES: "10"
-          BOT_LISTENER_INTERVAL_SEC: "5"
+          BOT_LISTENER_CYCLES: "2"
+          BOT_LISTENER_INTERVAL_SEC: "4"
         run: python src/bot_listener.py
 
       - name: Commit runtime_config state if changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main || true
           git add state/runtime_config.json
           if ! git diff --staged --quiet; then
             git commit -m "chore: update telegram score filter"
