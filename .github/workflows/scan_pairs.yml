@@ -15,7 +15,7 @@ on:
         default: false
 
 permissions:
-  contents: write # state/sent_alerts.json-ის push-ისთვის
+  contents: write # state/ ფაილების push-ისთვის
 
 # ერთდროულად მხოლოდ ერთი გაშვება: მეორე რიგში დგება და ახალ state-ს ნახავს
 concurrency:
@@ -39,6 +39,14 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Sync Telegram filter before scan
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BOT_LISTENER_CYCLES: "1"
+          BOT_LISTENER_INTERVAL_SEC: "0"
+        run: python src/bot_listener.py
+
       - name: Run scanner
         env:
           MARKET_API_KEY: ${{ secrets.MARKET_API_KEY }}
@@ -54,16 +62,16 @@ jobs:
           ZONE_MAX_3H_TOUCHES: ${{ vars.ZONE_MAX_3H_TOUCHES }}
         run: python src/main.py
 
-      - name: Save alert state
+      - name: Save alert and history state
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state/sent_alerts.json || true
+          git add state/sent_alerts.json state/runtime_config.json state/signal_history.json || true
           if git diff --staged --quiet; then
             echo "No state changes."
             exit 0
           fi
-          git commit -m "Update alert state"
+          git commit -m "Update scanner state and signal history"
           for i in 1 2 3; do
             if git pull --rebase origin main && git push; then
               exit 0
