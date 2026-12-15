@@ -26,6 +26,12 @@ from market_calendar import check_market_holidays, is_weekend
 from market_data import RateLimitError, fetch_candles
 from notifier import send_telegram_message, send_telegram_photo
 from runtime_config import sync_telegram_score_filter
+from signal_history import (
+    append_signal_history,
+    load_history,
+    prune_old_history,
+    save_history,
+)
 from technical_filter import (
     ARCH_MIN_AVG_MULT,
     _avg_range,
@@ -324,6 +330,8 @@ def main() -> None:
   state, pruned = prune_old_entries(state, now_tbilisi)
   state_changed = state_changed or pruned
 
+  history, history_changed = prune_old_history(load_history(), now_tbilisi)
+
   scanned_count = 0
   candidates_count = 0
   notified_count = 0
@@ -582,7 +590,22 @@ def main() -> None:
         f"[{pair}] AI_EVAL: notify={notify_flag}, score={score}/10, min_score={min_notify_score}, summary={summary}"
     )
 
-    if score >= min_notify_score:
+    meets_score_filter = score >= min_notify_score
+    history = append_signal_history(
+        history,
+        pair=pair,
+        candidate=candidate,
+        bias_30m=bias_30m,
+        score=score,
+        min_score=min_notify_score,
+        sent=False,
+        status="SENT" if meets_score_filter else "FILTERED_BY_MIN_SCORE",
+        evaluation=evaluation,
+        now_tbilisi=now_tbilisi,
+    )
+    history_changed = True
+
+    if meets_score_filter:
       verdict = format_score_verdict(score)
       msg = (
           f"<b>{pair}</b> | {candidate['pattern']} ({candidate['direction']})\n"
@@ -610,6 +633,7 @@ def main() -> None:
         except Exception as exc:
           print(f"[{pair}] WARN chart photo not sent: {exc}")
 
+      history[-1]["sent"] = True
       ts_iso = now_tbilisi.isoformat()
       mark_alert_sent(
           state,
@@ -646,6 +670,10 @@ def main() -> None:
   if state_changed:
     save_state(state)
     print("\nAlert state updated and saved.")
+
+  if history_changed:
+    save_history(history)
+    print("Signal history (7d) updated and saved.")
 
   print(
       f"\n=== SCAN SUMMARY | scanned={scanned_count}/{len(PAIRS)} "
