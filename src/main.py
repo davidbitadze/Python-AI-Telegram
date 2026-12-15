@@ -25,6 +25,7 @@ from levels import compute_8d_structural_levels
 from market_calendar import check_market_holidays, is_weekend
 from market_data import RateLimitError, fetch_candles
 from notifier import send_telegram_message, send_telegram_photo
+from runtime_config import sync_telegram_score_filter
 from technical_filter import (
     ARCH_MIN_AVG_MULT,
     _avg_range,
@@ -37,9 +38,6 @@ from technical_filter import (
 REQUEST_DELAY_SEC = 8.0
 ALLOWED_PATTERNS = {"DOUBLE_TOP", "DOUBLE_BOTTOM"}
 MAX_AI_EVALS_PER_RUN = int(os.environ.get("MAX_AI_EVALS_PER_RUN") or 4)
-# ტესტის პერიოდში ფილტრგავლილი, მაგრამ AI-ს მიერ სუსტად შეფასებული კანდიდატიც იგზავნება
-# (ნიშნით). როცა აღარ გვჭირდება, შეცვალე False-ზე.
-SEND_AI_REJECTED = True
 SEND_CHART_TO_TELEGRAM = (os.environ.get("SEND_CHART_TO_TELEGRAM") or "true").lower() == "true"
 COOLDOWN_MINUTES = 120  # იგივე წყვილი+მიმართულება არაუმეტეს 2 საათში ერთხელ
 ZONE_PROX_PIPS = 12.0  # ~10–15 პუნქტიანი ზონის დუბლირების ფილტრი
@@ -170,10 +168,10 @@ def format_zone_line(candidate: dict) -> str:
 def format_score_verdict(score: int) -> str:
   """3-საფეხურიანი ვიზუალური კლასიფიკაცია: 1-4 🔴, 5-7 🟡, 8-10 🟢."""
   if score <= 4:
-    return f"🔴 Score: <b>{score}/10</b> — კრიტიკულად სუსტი / შეუსაბამო\n"
+    return f"🔴 Score: <b>{score}/10</b> — კრიტიკულად სუსტი / შეუსაბამო"
   if score <= 7:
-    return f"🟡 Score: <b>{score}/10</b> — საშუალო / საყურადღებო\n"
-  return f"🟢 Score: <b>{score}/10</b> — ძლიერი / პრიორიტეტული\n"
+    return f"🟡 Score: <b>{score}/10</b> — საშუალო / საყურადღებო"
+  return f"🟢 Score: <b>{score}/10</b> — ძლიერი / პრიორიტეტული"
 
 
 def check_watch_mode(
@@ -200,15 +198,26 @@ def check_watch_mode(
   recent_low = min(c["low"] for c in candles_5m[-25:-1])
   prox_threshold = avg_rng * 0.6
 
+  m5_tag = (
+      f"proxy=x{m5.get('range_ratio')}"
+      if m5.get("volume_source") == "RANGE_PROXY"
+      else f"x{m5.get('ratio')}"
+  )
+  m30_tag = (
+      f"proxy=x{m30.get('range_ratio')}"
+      if m30.get("volume_source") == "RANGE_PROXY"
+      else f"x{m30.get('ratio')}"
+  )
+
   if abs(last["high"] - recent_high) <= prox_threshold:
     return (
         f"WATCH_DOUBLE_TOP_PROX (bias={bias_30m}, level={round(recent_high, 5)}, "
-        f"5M_vol=x{m5.get('ratio')}, 30M_vol=x{m30.get('ratio')})"
+        f"5M_vol={m5_tag}, 30M_vol={m30_tag})"
     )
   if abs(last["low"] - recent_low) <= prox_threshold:
     return (
         f"WATCH_DOUBLE_BOTTOM_PROX (bias={bias_30m}, level={round(recent_low, 5)}, "
-        f"5M_vol=x{m5.get('ratio')}, 30M_vol=x{m30.get('ratio')})"
+        f"5M_vol={m5_tag}, 30M_vol={m30_tag})"
     )
   return None
 
@@ -249,9 +258,13 @@ def candidate_priority(item: dict) -> tuple:
       lz.get("body_crosses") if lz.get("body_crosses") is not None else 99
   )
   vol_ok = 1 if m5.get("above_threshold") else 0
-  ratio = float(m5.get("ratio") or 0.0)
+  strength_metric = (
+      float(m5.get("range_ratio") or 0.0)
+      if m5.get("volume_source") == "RANGE_PROXY"
+      else float(m5.get("ratio") or 0.0)
+  )
   impulse = float(cand.get("impulse_ratio") or 0.0)
-  return (s8_score, pullback_ok, clean_score, vol_ok, ratio, impulse)
+  return (s8_score, pullback_ok, clean_score, vol_ok, strength_metric, impulse)
 
 
 def send_ai_down_alert(item: dict, reason: str) -> bool:
@@ -281,6 +294,8 @@ def main() -> None:
     run_telegram_test()
     return
 
+  min_notify_score = sync_telegram_score_filter()
+
   now_tbilisi = datetime.now(TBILISI_TZ)
   today_str = now_tbilisi.strftime("%Y-%m-%d")
   force_run = os.environ.get("FORCE_RUN", "false").lower() == "true"
@@ -291,7 +306,7 @@ def main() -> None:
   print(
       f"=== SCAN START | Tbilisi: {now_tbilisi.strftime('%Y-%m-%d %H:%M:%S %Z')} "
       f"(weekday={now_tbilisi.weekday()}, weekend={weekend}) | in_window={in_window} "
-      f"| market_status={holiday_status} | force_run={force_run} ==="
+      f"| market_status={holiday_status} | force_run={force_run} | min_score={min_notify_score} ==="
   )
 
   if not force_run:
@@ -410,11 +425,16 @@ def main() -> None:
         candidate["level"],
     )
 
+    vol_metric_txt = (
+        f"proxy=x{m5.get('range_ratio', 0.0)}"
+        if m5.get("volume_source") == "RANGE_PROXY"
+        else f"x{m5.get('ratio', 0.0)}"
+    )
     print(
         f"[{pair}] CANDIDATE found: pattern={pattern_name}, dir={candidate['direction']}, "
         f"level={candidate['level']}, 8d_role={s8.get('role', '-')}, 8d_lvl={s8.get('level', '-')}, "
         f"impulse={candidate.get('impulse_ratio')}, arch={candidate.get('arch_vs_avg_mult')}x avg, "
-        f"candles={candidate.get('pattern_candles')}, 5M_vol_above={m5['above_threshold']} (x{m5['ratio']}), "
+        f"candles={candidate.get('pattern_candles')}, 5M_vol_above={m5['above_threshold']} ({vol_metric_txt}), "
         f"setup={lz.get('setup_type', 'NONE')}, pullback_end={lz_meta.get('pullback_ended', False)}, "
         f"crosses={lz.get('body_crosses', '-')}, candle_dt={last_dt}"
     )
@@ -559,13 +579,14 @@ def main() -> None:
     score = int(evaluation.get("quality_score") or 1)
     summary = evaluation.get("setup_summary", "")
     print(
-        f"[{pair}] AI_EVAL: notify={notify_flag}, score={score}/10, summary={summary}"
+        f"[{pair}] AI_EVAL: notify={notify_flag}, score={score}/10, min_score={min_notify_score}, summary={summary}"
     )
 
-    if notify_flag or SEND_AI_REJECTED:
+    if score >= min_notify_score:
       verdict = format_score_verdict(score)
       msg = (
           f"<b>{pair}</b> | {candidate['pattern']} ({candidate['direction']})\n"
+          f"{verdict}\n"
           f"30M Bias: <b>{bias_30m}</b> | Level: <b>{candidate['level']}</b>\n"
           f"{format_8d_level_line(candidate)}"
           f"{format_zone_line(candidate)}"
@@ -573,7 +594,6 @@ def main() -> None:
           f"სიგნალის სანთელი: {last_dt} "
           f"({signal_age_minutes(candidate, datetime.now(TBILISI_TZ))} წთ-ის წინ დაიხურა)\n"
           f"TV Circle / 1M Delta: <i>გადასამოწმებელია TradingView-ზე</i>\n"
-          f"{verdict}"
           f"დრო: {datetime.now(TBILISI_TZ).strftime('%H:%M')} (თბილისი)\n"
           f"👁 გრაფიკზე: {html.escape(evaluation.get('chart_view', ''))}\n"
           f"ანალიზი: {html.escape(summary)}\n"
@@ -608,7 +628,7 @@ def main() -> None:
           + ("" if notify_flag else " (AI-weak)")
       )
     else:
-      print(f"[{pair}] Result: NOT_NOTIFIED_BY_AI")
+      print(f"[{pair}] Result: FILTERED_BY_MIN_SCORE ({score} < {min_notify_score})")
 
   if fetch_errors >= HEALTH_ERROR_THRESHOLD:
     health_key = f"DAILY_{today_str}_HEALTH_{now_tbilisi.strftime('%H')}"
