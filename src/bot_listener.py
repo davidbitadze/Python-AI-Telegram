@@ -22,7 +22,7 @@ def _send_telegram_text(token: str, chat_id: str, text: str) -> None:
 
 
 def _format_score_label(val: int) -> str:
-  return "ყველა (0+)" if val == 0 else f"{val}+ ქულა"
+  return "ყველა (0+)" if val == 0 else f"{val} ქულა და მეტი"
 
 
 def poll_once() -> int:
