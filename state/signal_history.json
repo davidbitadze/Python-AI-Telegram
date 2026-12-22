@@ -1,20 +1,5 @@
 [
   {
-    "recorded_at": "2026-12-15T18:30:55.635362+04:00",
-    "pair": "GBPAUD",
-    "pattern": "DOUBLE_BOTTOM",
-    "direction": "LONG",
-    "level": 1.98949,
-    "bias_30m": "RANGE",
-    "candle_dt": "2026-12-15 18:25:00",
-    "score": 5,
-    "min_score": 3,
-    "sent": true,
-    "status": "SENT",
-    "summary": "LONG პოზიცია სარისკოა, რადგან ფასი RANGE-ის შუაში იმყოფება და არ გვაქვს მკაფიო იმპულსი ან ძლიერი რეაქცია დონეზე.",
-    "risk": "ბაზარი არის RANGE-ში და არასაკმარისი მოცულობის გამო შესაძლოა დონის ცრუ გარღვევა მოხდეს."
-  },
-  {
     "recorded_at": "2026-12-15T21:01:08.663859+04:00",
     "pair": "EURUSD",
     "pattern": "DOUBLE_TOP",
