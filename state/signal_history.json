@@ -1,20 +1,5 @@
 [
   {
-    "recorded_at": "2026-12-16T14:30:55.962470+04:00",
-    "pair": "USDJPY",
-    "pattern": "DOUBLE_BOTTOM",
-    "direction": "LONG",
-    "level": 162.02163,
-    "bias_30m": "BULLISH",
-    "candle_dt": "2026-12-16 14:25:00",
-    "score": 4,
-    "min_score": 4,
-    "sent": true,
-    "status": "SENT",
-    "summary": "LONG პოზიცია არ არის გამართლებული, რადგან ფასი იმყოფება კვირის მაქსიმუმთან და 5M-ზე Double Bottom-ის სტრუქტურა არასაკმარისად სუფთაა.",
-    "risk": "ფასი კვირის მაქსიმუმთან ახლოსაა და შესაძლოა ადგილი ჰქონდეს ცრუ გარღვევას ან კორექციას."
-  },
-  {
     "recorded_at": "2026-12-16T16:31:03.105678+04:00",
     "pair": "USDCAD",
     "pattern": "DOUBLE_BOTTOM",
