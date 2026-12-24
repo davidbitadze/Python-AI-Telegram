@@ -1,20 +1,5 @@
 [
   {
-    "recorded_at": "2026-12-17T14:01:08.802893+04:00",
-    "pair": "GBPAUD",
-    "pattern": "DOUBLE_BOTTOM",
-    "direction": "LONG",
-    "level": 1.99087,
-    "bias_30m": "RANGE",
-    "candle_dt": "2026-12-17 13:55:00",
-    "score": 7,
-    "min_score": 5,
-    "sent": true,
-    "status": "SENT",
-    "summary": "LONG პოზიცია გამართლებულია, რადგან ფასი რეაგირებს ძლიერ დონეზე და 3H ტრენდი კვლავ დადებითია. სტრუქტურა სუფთაა და შეესაბამება ბაზრის მიმდინარე RANGE კონტექსტს.",
-    "risk": "გაითვალისწინეთ, რომ ბაზარი RANGE-შია და აუცილებელია მოცულობის დადასტურება TradingView-ზე."
-  },
-  {
     "recorded_at": "2026-12-17T15:31:03.921022+04:00",
     "pair": "EURAUD",
     "pattern": "DOUBLE_BOTTOM",
