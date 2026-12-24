@@ -1,20 +1,5 @@
 [
   {
-    "recorded_at": "2026-12-17T16:30:54.298859+04:00",
-    "pair": "EURJPY",
-    "pattern": "DOUBLE_BOTTOM",
-    "direction": "LONG",
-    "level": 173.13406,
-    "bias_30m": "RANGE",
-    "candle_dt": "2026-12-17 16:25:00",
-    "score": 4,
-    "min_score": 5,
-    "sent": false,
-    "status": "FILTERED_BY_MIN_SCORE",
-    "summary": "LONG პოზიციის გახსნა არ არის გამართლებული, რადგან ფასი ძირითადი კლებადი ტალღის საწინააღმდეგოდ მოძრაობს.",
-    "risk": "მთავარი რისკია ტრენდის საწინააღმდეგო ვაჭრობა და სუსტი იმპულსი მხარდაჭერის დონეზე."
-  },
-  {
     "recorded_at": "2026-12-17T17:01:13.248796+04:00",
     "pair": "EURJPY",
     "pattern": "DOUBLE_BOTTOM",
