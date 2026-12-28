@@ -1,35 +1,5 @@
 [
   {
-    "recorded_at": "2026-12-21T14:31:08.230406+04:00",
-    "pair": "GBPUSD",
-    "pattern": "DOUBLE_TOP",
-    "direction": "SHORT",
-    "level": 1.27846,
-    "bias_30m": "RANGE",
-    "candle_dt": "2026-12-21 14:25:00",
-    "score": 4,
-    "min_score": 5,
-    "sent": false,
-    "status": "FILTERED_BY_MIN_SCORE",
-    "summary": "DOUBLE_TOP ფორმირება სუსტია და არ შეესაბამება ბაზრის მიმდინარე დინამიკას. ვაჭრობა ამ ეტაპზე არ არის გამართლებული.",
-    "risk": "ბაზარი არის RANGE-ში და დონე არ არის საკმარისად დაცული, რაც ზრდის ცრუ სიგნალის რისკს."
-  },
-  {
-    "recorded_at": "2026-12-21T14:31:08.230406+04:00",
-    "pair": "EURJPY",
-    "pattern": "DOUBLE_TOP",
-    "direction": "SHORT",
-    "level": 172.96583,
-    "bias_30m": "RANGE",
-    "candle_dt": "2026-12-21 14:25:00",
-    "score": 5,
-    "min_score": 5,
-    "sent": true,
-    "status": "SENT",
-    "summary": "სავაჭრო სტრუქტურა არ არის საკმარისად მკაფიო და ბაზარი RANGE-ის ფაზაშია, რაც ზრდის ცრუ სიგნალის რისკს.",
-    "risk": "ბაზარი არის არასტაბილურ RANGE-ში და აკლია მკაფიო მიმართულება, რაც ზრდის სტოპ-ლოსის მოხვედრის ალბათობას."
-  },
-  {
     "recorded_at": "2026-12-21T15:01:08.139028+04:00",
     "pair": "GBPUSD",
     "pattern": "DOUBLE_TOP",
@@ -823,5 +793,50 @@
     "status": "FILTERED_BY_MIN_SCORE",
     "summary": "DOUBLE_BOTTOM სტრუქტურა სუსტია და ფასი უკვე დაშორდა დონეს. ბაზარი არასტაბილურია და არ იძლევა მკაფიო LONG სიგნალს.",
     "risk": "ბაზარი არის RANGE-ში და სიგნალი უკვე დაგვიანებულია, რაც ზრდის ცრუ გარღვევის რისკს."
+  },
+  {
+    "recorded_at": "2026-12-28T15:01:07.375405+04:00",
+    "pair": "EURJPY",
+    "pattern": "DOUBLE_BOTTOM",
+    "direction": "LONG",
+    "level": 173.78385,
+    "bias_30m": "RANGE",
+    "candle_dt": "2026-12-28 14:55:00",
+    "score": 4,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "LONG პოზიცია გაუმართლებელია, რადგან ფასი RANGE-ის ჭერზეა და არ გვაქვს მკაფიო რეაქცია დონეზე. Double Bottom-ის სტრუქტურა ამ კონტექსტში სუსტია.",
+    "risk": "მთავარი რისკია RANGE-ის ზედა საზღვრიდან ფასის უკან დაბრუნება და ცრუ სიგნალი."
+  },
+  {
+    "recorded_at": "2026-12-28T15:01:07.375405+04:00",
+    "pair": "AUDUSD",
+    "pattern": "DOUBLE_TOP",
+    "direction": "SHORT",
+    "level": 0.64991,
+    "bias_30m": "BEARISH",
+    "candle_dt": "2026-12-28 14:55:00",
+    "score": 5,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "Double Top-ის ფორმირება ლოკალურ დონეზე მისაღებია, თუმცა ბაზარი არასტაბილურია და მოითხოვს დამატებით დადასტურებას.",
+    "risk": "ბაზარი RANGE-შია, ამიტომ არსებობს ცრუ გარღვევის და არასაკმარისი მოცულობის რისკი."
+  },
+  {
+    "recorded_at": "2026-12-28T15:01:07.375405+04:00",
+    "pair": "NZDUSD",
+    "pattern": "DOUBLE_TOP",
+    "direction": "SHORT",
+    "level": 0.53776,
+    "bias_30m": "RANGE",
+    "candle_dt": "2026-12-28 14:55:00",
+    "score": 4,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "მოცემული SHORT პოზიცია არ არის გამართლებული, რადგან ფასი RANGE-ის შუაშია და არ გააჩნია მკაფიო რეაქცია დონეზე.",
+    "risk": "ბაზარი არის არასტაბილური და RANGE-ის შიგნით სტრუქტურა არასაკმარისად სანდოა ვაჭრობისთვის."
   }
 ]
