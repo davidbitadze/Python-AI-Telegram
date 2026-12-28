@@ -838,5 +838,35 @@
     "status": "FILTERED_BY_MIN_SCORE",
     "summary": "Double Top ფორმირება შეესაბამება RANGE-ის კონტექსტს, თუმცა ფასი არასტაბილურია და მოითხოვს დამატებით დადასტურებას.",
     "risk": "ბაზარი არის RANGE-ის ფაზაში, მოცულობის ნაკლებობა ზრდის ცრუ გარღვევის რისკს."
+  },
+  {
+    "recorded_at": "2026-12-28T18:31:07.601899+04:00",
+    "pair": "GBPAUD",
+    "pattern": "DOUBLE_BOTTOM",
+    "direction": "LONG",
+    "level": 1.96467,
+    "bias_30m": "RANGE",
+    "candle_dt": "2026-12-28 18:05:00",
+    "score": 5,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "LONG პოზიცია Double Bottom-ზე არ არის საკმარისად დამაჯერებელი, რადგან ფასი დონესთან ხშირად მერყეობს და არ გვაქვს მკაფიო იმპულსი.",
+    "risk": "ბაზარი არის RANGE-ის ფაზაში და მოცულობები არ არის საკმარისად მაღალი სანდო შესვლისთვის."
+  },
+  {
+    "recorded_at": "2026-12-28T18:31:07.601899+04:00",
+    "pair": "NZDUSD",
+    "pattern": "DOUBLE_TOP",
+    "direction": "SHORT",
+    "level": 0.53802,
+    "bias_30m": "RANGE",
+    "candle_dt": "2026-12-28 18:15:00",
+    "score": 4,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "SHORT პოზიცია არ არის გამართლებული, რადგან ფასი RANGE-ის შუაშია და არ გვაქვს ძლიერი რეაქცია დონეზე.",
+    "risk": "ბაზარი არის ქაოტური და არასაკმარისი მოცულობით, რაც ზრდის ცრუ სიგნალის რისკს."
   }
 ]
