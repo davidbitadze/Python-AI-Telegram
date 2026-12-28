@@ -793,5 +793,35 @@
     "status": "FILTERED_BY_MIN_SCORE",
     "summary": "Double Bottom-ის სტრუქტურა სუსტია და ფასი RANGE-ის შუაშია, რაც ვაჭრობას სარისკოს ხდის.",
     "risk": "ბაზარი არის გაურკვეველ მდგომარეობაში და არ გააჩნია საკმარისი იმპულსი LONG პოზიციისთვის."
+  },
+  {
+    "recorded_at": "2026-12-28T13:30:57.672404+04:00",
+    "pair": "EURAUD",
+    "pattern": "DOUBLE_BOTTOM",
+    "direction": "LONG",
+    "level": 1.64453,
+    "bias_30m": "RANGE",
+    "candle_dt": "2026-12-28 13:15:00",
+    "score": 5,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "Double Bottom-ის სტრუქტურა სუსტია და არასაკმარისად დამაჯერებელი. ბაზარი მოძრაობს გაურკვეველი მიმართულებით, რაც ვაჭრობას სარისკოს ხდის.",
+    "risk": "ბაზარი არის RANGE-ში და არ გააჩნია საკმარისი იმპულსი ან მოცულობა."
+  },
+  {
+    "recorded_at": "2026-12-28T13:30:57.672404+04:00",
+    "pair": "GBPAUD",
+    "pattern": "DOUBLE_BOTTOM",
+    "direction": "LONG",
+    "level": 1.96471,
+    "bias_30m": "RANGE",
+    "candle_dt": "2026-12-28 13:15:00",
+    "score": 5,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "DOUBLE BOTTOM ფორმირება სუსტია და არ იძლევა შესვლის მყარ საფუძველს. ბაზარი არასტაბილურია და არ გააჩნია მკაფიო მიმართულება.",
+    "risk": "ბაზარი არის RANGE-ში და მოცულობა დაბალია, რაც ზრდის ცრუ სიგნალის რისკს."
   }
 ]
