@@ -1,20 +1,5 @@
 [
   {
-    "recorded_at": "2026-12-23T18:01:12.350786+04:00",
-    "pair": "EURUSD",
-    "pattern": "DOUBLE_BOTTOM",
-    "direction": "LONG",
-    "level": 1.06725,
-    "bias_30m": "RANGE",
-    "candle_dt": "2026-12-23 17:40:00",
-    "score": 4,
-    "min_score": 6,
-    "sent": false,
-    "status": "FILTERED_BY_MIN_SCORE",
-    "summary": "LONG პოზიცია არ არის გამართლებული, რადგან ფასი 30M-ზე დაღმავალი ტალღის ქვეშაა და Double Bottom-ის სტრუქტურა არასაკმარისად მყარია.",
-    "risk": "მთავარი რისკია ტრენდის საწინააღმდეგო ვაჭრობა და სუსტი იმპულსი დონის მიმართ."
-  },
-  {
     "recorded_at": "2026-12-23T18:30:56.108940+04:00",
     "pair": "EURJPY",
     "pattern": "DOUBLE_BOTTOM",
@@ -838,5 +823,50 @@
     "status": "FILTERED_BY_MIN_SCORE",
     "summary": "Double Top-ის სტრუქტურა სუსტია და არასაკმარისად დამაჯერებელი. ფასი RANGE-ის შუაშია, რაც ვაჭრობას სარისკოს ხდის.",
     "risk": "ბაზარი არის მეტისმეტად არეული და მოკლებულია მკაფიო იმპულსს."
+  },
+  {
+    "recorded_at": "2026-12-30T18:01:23.291883+04:00",
+    "pair": "GBPAUD",
+    "pattern": "DOUBLE_TOP",
+    "direction": "SHORT",
+    "level": 1.96326,
+    "bias_30m": "RANGE",
+    "candle_dt": "2026-12-30 17:40:00",
+    "score": 4,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "SHORT პოზიცია არ არის გამართლებული, რადგან ფასი RANGE-ის შუა ნაწილშია და არ გვაქვს მკაფიო რეაქცია დონეზე.",
+    "risk": "ბაზარი არის არასტაბილური და RANGE-ის შიგნით, რაც ზრდის ცრუ სიგნალის რისკს."
+  },
+  {
+    "recorded_at": "2026-12-30T18:01:23.291883+04:00",
+    "pair": "GBPJPY",
+    "pattern": "DOUBLE_TOP",
+    "direction": "SHORT",
+    "level": 206.69628,
+    "bias_30m": "RANGE",
+    "candle_dt": "2026-12-30 17:55:00",
+    "score": 4,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "SHORT პოზიციის განხილვა არ არის მიზანშეწონილი, რადგან ფასი უკვე მნიშვნელოვნად არის დაცემული და დონეზე რეაქცია არასაკმარისად სუფთაა.",
+    "risk": "მთავარი რისკია დაღმავალი იმპულსის ამოწურვა და ფასის შესაძლო კორექცია ზემოთ."
+  },
+  {
+    "recorded_at": "2026-12-30T18:01:23.291883+04:00",
+    "pair": "EURJPY",
+    "pattern": "DOUBLE_TOP",
+    "direction": "SHORT",
+    "level": 172.42203,
+    "bias_30m": "BEARISH",
+    "candle_dt": "2026-12-30 17:50:00",
+    "score": 4,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "Double Top-ის ფორმაცია სუსტია, რადგან ფასი დონესთან ჩერდება და არ ჩანს მკაფიო რეაქცია. SHORT პოზიციისთვის საჭიროა უფრო დამაჯერებელი მობრუნება.",
+    "risk": "ფასი დონესთან იჭედება და შესაძლოა მოხდეს დონის გარღვევა, რაც SHORT სცენარს გააუქმებს."
   }
 ]
