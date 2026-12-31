@@ -1,20 +1,5 @@
 [
   {
-    "recorded_at": "2026-12-24T14:31:07.281788+04:00",
-    "pair": "GBPJPY",
-    "pattern": "DOUBLE_TOP",
-    "direction": "SHORT",
-    "level": 206.82871,
-    "bias_30m": "RANGE",
-    "candle_dt": "2026-12-24 14:25:00",
-    "score": 5,
-    "min_score": 6,
-    "sent": false,
-    "status": "FILTERED_BY_MIN_SCORE",
-    "summary": "სავაჭრო სტრუქტურა საშუალო ხარისხისაა, რადგან ბაზარი RANGE-შია და მიმართულება გაურკვეველია.",
-    "risk": "ფასი RANGE-ის შუაშია და შესაძლოა დონემ არ გაუძლოს, აუცილებელია მოცულობის შემოწმება."
-  },
-  {
     "recorded_at": "2026-12-24T15:31:05.729471+04:00",
     "pair": "EURJPY",
     "pattern": "DOUBLE_TOP",
