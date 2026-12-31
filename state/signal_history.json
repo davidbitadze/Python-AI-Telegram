@@ -1,20 +1,5 @@
 [
   {
-    "recorded_at": "2026-12-24T19:01:09.316703+04:00",
-    "pair": "USDJPY",
-    "pattern": "DOUBLE_BOTTOM",
-    "direction": "LONG",
-    "level": 161.85065,
-    "bias_30m": "RANGE",
-    "candle_dt": "2026-12-24 18:35:00",
-    "score": 4,
-    "min_score": 6,
-    "sent": false,
-    "status": "FILTERED_BY_MIN_SCORE",
-    "summary": "Double Bottom-ის მცდელობა სუსტია, რადგან ფასი აგრესიულად ეცემა და არ ჩანს მყიდველების რეალური ინტერესი.",
-    "risk": "ბაზარი არის არასტაბილური და ფასი სტრუქტურულად ქვემოთ მიემართება, რაც LONG პოზიციას სარისკოს ხდის."
-  },
-  {
     "recorded_at": "2026-12-28T12:31:05.035617+04:00",
     "pair": "EURJPY",
     "pattern": "DOUBLE_TOP",
@@ -868,5 +853,20 @@
     "status": "FILTERED_BY_MIN_SCORE",
     "summary": "LONG პოზიცია ეწინააღმდეგება გლობალურ დაღმავალ ტრენდს. სტრუქტურა არასაკმარისად მყარია შესვლისთვის.",
     "risk": "მთავარი რისკია კონტრ-ტრენდული ვაჭრობა და არასტაბილური ბაზრის დინამიკა."
+  },
+  {
+    "recorded_at": "2026-12-31T19:30:53.907827+04:00",
+    "pair": "GBPJPY",
+    "pattern": "DOUBLE_TOP",
+    "direction": "SHORT",
+    "level": 206.833,
+    "bias_30m": "RANGE",
+    "candle_dt": "2026-12-31 19:10:00",
+    "score": 5,
+    "min_score": 6,
+    "sent": false,
+    "status": "FILTERED_BY_MIN_SCORE",
+    "summary": "Double Top-ის ფორმაცია სუსტია, რადგან ფასი RANGE-ის შუაშია და არ გააჩნია მკაფიო მიმართულება.",
+    "risk": "ბაზარი არის არასტაბილური და RANGE-ის ხასიათის, რაც ზრდის ცრუ სიგნალის რისკს."
   }
 ]
